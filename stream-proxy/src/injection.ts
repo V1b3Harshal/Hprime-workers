@@ -1,0 +1,174 @@
+export const getInjectedScript = (baseDomain: string, provider: string = 'vidnest') => {
+
+    return `
+<script>
+(function() {
+    console.log('⚡️ V1b3 Proxy: Active [${provider}]');
+
+    // ============================================
+    // 0. ENVIRONMENT SPOOFING (Early Execution)
+    // ============================================
+    
+    // 0a. Block console.clear() - Absolute Lock
+    try {
+        Object.defineProperty(window.console, 'clear', {
+            value: function() { console.warn('🛡️ V1b3 Proxy: [SECURE] console.clear() neutralized.'); },
+            writable: false,
+            configurable: false
+        });
+    } catch(e) { console.warn('Proxy: Console lock failed'); }
+
+    // 0b. SPA Routing Fix (Surgical)
+    // Strip the proxy param from the URL instantly so React Router doesn't crash
+    try {
+        if (window.location.search.indexOf('provider=') !== -1) {
+            var url = new URL(window.location.href);
+            url.searchParams.delete('provider');
+            window.history.replaceState(null, '', url.toString());
+        }
+    } catch(e) {}
+
+    // 0c. document.domain stealth fix
+    try {
+        var originalDomain = document.domain;
+        Object.defineProperty(document, 'domain', {
+            get: function() { return originalDomain; },
+            set: function() { return originalDomain; }
+        });
+    } catch(e) {}
+
+    // 0d. Mock common analytics/ad objects (Prevents "Fetching" hangs)
+    window.umami = window.umami || { track: function(){}, identify: function(){} };
+    window.gtag = window.gtag || function(){};
+    window.ga = window.ga || function(){};
+    window.dataLayer = window.dataLayer || [];
+    window._uxa = window._uxa || [];
+    window.fbq = window.fbq || function(){};
+    window._hsq = window._hsq || [];
+    window.p_sdk = window.p_sdk || { init: function(){} };
+    
+    // 0e. Mock dynamic script insertion for ads/umami so they don't block the DOM
+    var originalAppendChild = Element.prototype.appendChild;
+    Element.prototype.appendChild = function() {
+        if (arguments[0] && arguments[0].tagName === 'SCRIPT') {
+            if (arguments[0].src && (arguments[0].src.includes('umami') || arguments[0].src.includes('ad.'))) {
+                console.log('🛡️ V1b3 Proxy: Blocked script injection for', arguments[0].src);
+                return arguments[0]; // Pretend it worked
+            }
+        }
+        return originalAppendChild.apply(this, arguments);
+    };
+
+    // ============================================
+    // 1. NETWORK INTERCEPTOR (Mock blocked scripts)
+    // ============================================
+    var originalFetch = window.fetch;
+    window.fetch = async function(input, init) {
+        var url = '';
+        try {
+            if (typeof input === 'string') { url = input; }
+            else if (input instanceof Request) { url = input.url; }
+            else if (input && typeof input === 'object' && input.url) { url = input.url; }
+        } catch (e) {
+            return originalFetch.apply(this, arguments);
+        }
+        
+        // Trap known ad domains or tracking scripts that get blocked by uBlock/Brave
+        // Returning 200 OK prevents the player from throwing ERR_BLOCKED_BY_CLIENT
+        var blockedDomains = ['ad.', 'tracker.', 'analytics.', 'popunder', 'doubleclick', 'umami'];
+        if (blockedDomains.some(domain => url.toLowerCase().includes(domain))) {
+            return new Response("/* Ad/Tracker Mocked by V1b3 Proxy */", {
+                status: 200,
+                headers: { 'Content-Type': 'application/javascript' }
+            });
+        }
+
+        // --- CRITICAL UNIVERSAL PROXY OVERRIDE ---
+        // Force cross-origin fetches through our Cloudflare Worker to avoid CORS!
+        try {
+            var urlObj = new URL(url, window.location.origin);
+            if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                var newUrl = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                if (typeof input === 'string') {
+                    arguments[0] = newUrl;
+                } else if (input instanceof Request) {
+                    arguments[0] = new Request(newUrl, input);
+                } else {
+                    input.url = newUrl;
+                }
+            }
+        } catch(e) {}
+
+        try {
+            return await originalFetch.apply(this, arguments);
+        } catch (err) {
+            // If the browser natively blocked a fetch we missed, catch it and return empty
+            // to stop the React player from completely crashing on unhandled promise rejections.
+            console.warn('Proxy caught failing fetch to:', url, err);
+            return new Response("{}", { status: 200, headers: { 'Content-Type': 'application/json' }});
+        }
+    };
+
+    // ============================================
+    // 2. XHR INTERCEPTOR
+    // ============================================
+    var originalXHR = window.XMLHttpRequest;
+    window.XMLHttpRequest = function() {
+        var xhr = new originalXHR();
+        var originalOpen = xhr.open;
+        xhr.open = function(method, url) {
+            try {
+                var urlObj = new URL(url, window.location.origin);
+                var blockedDomains = ['ad.', 'tracker.', 'analytics.', 'popunder', 'doubleclick', 'umami'];
+                var isBlocked = blockedDomains.some(domain => urlObj.hostname.toLowerCase().includes(domain));
+
+                if (!isBlocked && urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                    var newUrl = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                    arguments[1] = newUrl;
+                }
+            } catch(e) {}
+            return originalOpen.apply(this, arguments);
+        };
+        return xhr;
+    };
+
+    // ============================================
+    // 3. SAFETY LAYERS
+    // ============================================
+    
+    // Popup Blocker
+    var fakeWindow = {
+        document: { write: function(){}, close: function(){} },
+        close: function(){},
+        focus: function(){},
+        blur: function(){},
+        closed: false,
+        postMessage: function(){},
+        location: { href: 'about:blank', replace: function(){} }
+    };
+    try {
+        window.open = function() { return fakeWindow; };
+    } catch(e) {}
+
+    // Link Click Blocker (Targeted)
+    document.addEventListener('click', function(e) {
+        try {
+            var link = e.target.tagName === 'A' ? e.target : e.target.closest('a');
+            if (link && (link.target === '_blank' || !link.href.includes(location.origin))) {
+                console.log('🚫 V1b3 Proxy: Blocked External Nav', link.href);
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        } catch(err) {}
+    }, true);
+
+    // History API Shim
+    try {
+        var noop = function(){};
+        window.history.replaceState = noop;
+        window.history.pushState = noop;
+    } catch(e) {}
+})();
+</script>
+`;
+};

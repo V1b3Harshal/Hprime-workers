@@ -1,0 +1,42 @@
+
+ ⛅️ wrangler 4.67.0 (update available 4.69.0)
+─────────────────────────────────────────────
+
+Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md
+
+[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/498b1c8e7dc680bc8c50f533f0924b7e/workers/services/stream-proxy) failed.[0m
+
+  Authentication error [code: 10000]
+
+
+Getting User settings...
+👋 You are logged in with an OAuth Token, associated with the email christopher.warrior7892+il0fr@outlook.com.
+┌─────────────────────────────────────────────────────┬──────────────────────────────────┐
+│ Account Name                                        │ Account ID                       │
+├─────────────────────────────────────────────────────┼──────────────────────────────────┤
+│ Christopher.warrior7892+il0fr@outlook.com's Account │ 77c2f1e993008c5fbab16a1e9d0700ab │
+└─────────────────────────────────────────────────────┴──────────────────────────────────┘
+🔓 Token Permissions:
+Scope (Access)
+- account (read)
+- user (read)
+- workers (write)
+- workers_kv (write)
+- workers_routes (write)
+- workers_scripts (write)
+- workers_tail (read)
+- d1 (write)
+- pages (write)
+- zone (read)
+- ssl_certs (write)
+- ai (write)
+- ai-search (write)
+- ai-search (run)
+- queues (write)
+- pipelines (write)
+- secrets_store (write)
+- containers (write)
+- cloudchamber (write)
+- connectivity (admin)
+- offline_access 
+🪵  Logs were written to "C:\Users\Administrator\AppData\Roaming\xdg.config\.wrangler\logs\wrangler-2026-03-03_06-06-16_152.log"

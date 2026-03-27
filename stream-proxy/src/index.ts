@@ -1,0 +1,294 @@
+import { ExecutionContext } from '@cloudflare/workers-types';
+import { getRandomUserAgent } from './user-agents';
+import { getInjectedScript } from './injection';
+
+export interface Env {
+    // Add KV binding if you want persistent rate limiting
+    // RATE_LIMIT_KV?: KVNamespace;
+}
+
+// ==========================================
+// RATE LIMITING (In-Memory for Edge Runtime)
+// ==========================================
+const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
+const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minute
+const RATE_LIMIT_MAX = 60; // 60 requests per minute per IP (reasonable for video streaming)
+const COOLDOWN_MS = 30 * 1000; // 30 second cooldown when rate limited
+
+function getClientIP(request: Request): string {
+    return request.headers.get('CF-Connecting-IP') ||
+        request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+        'unknown';
+}
+
+function checkRateLimit(ip: string): { allowed: boolean; remaining: number; resetIn: number } {
+    const now = Date.now();
+    const record = rateLimitMap.get(ip);
+
+    // Cleanup old entries occasionally
+    if (Math.random() < 0.01) {
+        for (const [key, value] of rateLimitMap.entries()) {
+            if (now > value.resetTime) rateLimitMap.delete(key);
+
+
+        }
+    }
+
+    if (!record || now > record.resetTime) {
+        rateLimitMap.set(ip, { count: 1, resetTime: now + RATE_LIMIT_WINDOW });
+        return { allowed: true, remaining: RATE_LIMIT_MAX - 1, resetIn: RATE_LIMIT_WINDOW };
+    }
+
+    if (record.count >= RATE_LIMIT_MAX) {
+        return {
+            allowed: false,
+            remaining: 0,
+            resetIn: Math.max(0, record.resetTime - now + COOLDOWN_MS)
+        };
+    }
+
+    record.count++;
+    return { allowed: true, remaining: RATE_LIMIT_MAX - record.count, resetIn: record.resetTime - now };
+}
+
+// ==========================================
+// MAIN WORKER
+// ==========================================
+export default {
+    async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+        const url = new URL(request.url);
+        const clientIP = getClientIP(request);
+
+        // --- BYPASS CHECK (Admins) ---
+        const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
+        const queryKey = url.searchParams.get('admin_key');
+        const cookieHeader = request.headers.get('cookie') || '';
+        const hasBypassCookie = cookieHeader.includes('_admin_bypass=true');
+
+        const isBypassed = queryKey === BYPASS_KEY || hasBypassCookie;
+
+        // Is it a static asset path?
+        const isNextAsset = url.pathname.startsWith('/_next/');
+        const pathEnd = url.pathname.split('?')[0].split('.').pop()?.toLowerCase();
+        const isStaticAsset = isNextAsset || ['ts', 'jpg', 'png', 'jpeg', 'gif', 'css', 'js', 'woff', 'woff2', 'svg'].includes(pathEnd || '');
+
+        // --- RATE LIMITING ---
+        let rateCheck = { allowed: true, remaining: RATE_LIMIT_MAX, resetIn: 0 };
+
+        if (!isBypassed && !isStaticAsset) {
+            rateCheck = checkRateLimit(clientIP);
+        } else if (isBypassed) {
+            console.log(`Bypassing rate limit for IP: ${clientIP} (Admin)`);
+        }
+
+        const rateLimitHeaders = {
+            'X-RateLimit-Limit': RATE_LIMIT_MAX.toString(),
+            'X-RateLimit-Remaining': (isBypassed || isStaticAsset) ? '9999' : rateCheck.remaining.toString(),
+            'X-RateLimit-Reset': Math.ceil((Date.now() + rateCheck.resetIn) / 1000).toString(),
+            'X-Admin-Bypass': isBypassed ? 'active' : 'inactive'
+        };
+
+        if (!isBypassed && !isStaticAsset && !rateCheck.allowed) {
+            return new Response(
+                JSON.stringify({
+                    error: 'Rate limit exceeded',
+                    message: 'Too many requests. Please wait before trying again.',
+                    retry_after: Math.ceil(rateCheck.resetIn / 1000),
+                    cooldown_seconds: Math.ceil(COOLDOWN_MS / 1000)
+                }),
+                {
+                    status: 429,
+                    headers: {
+                        ...rateLimitHeaders,
+                        'Content-Type': 'application/json',
+                        'Retry-After': Math.ceil(rateCheck.resetIn / 1000).toString(),
+                        'Access-Control-Allow-Origin': '*'
+                    }
+                }
+            );
+        }
+
+        // REJECT Next.js RSC requests - they should NOT be proxied
+        if (url.searchParams.has('_rsc')) {
+            return new Response('Not a proxy request', { status: 400 });
+        }
+
+        let targetUrl = url.searchParams.get('url');
+
+        // Provider detection: query param > cookie > default
+        // Dynamic JS chunks loaded by webpack at runtime don't have ?provider=
+        // so we fall back to a cookie set during the initial HTML page load.
+        let provider = url.searchParams.get('provider') || '';
+        if (!provider) {
+            const cookieHeader = request.headers.get('cookie') || '';
+            const match = cookieHeader.match(/_provider=([^;]+)/);
+            provider = match ? match[1] : 'vidnest';
+        }
+
+        // Force vidnest target, completely ignore any stale vidcore cookies
+        if (provider === 'vidcore') provider = 'vidnest';
+
+        const targetBase = 'https://vidnest.fun';
+
+        // FALLBACK: If "url" param is missing, assume it's a relative asset
+        if (!targetUrl) {
+            // Strip the `provider` search param so we don't break React app routing upstream
+            const cleanUrl = new URL(url.toString());
+            cleanUrl.searchParams.delete('provider');
+
+            // If the incoming request path actually contains a full URL (e.g. /https://...)
+            // which happens if a relative path was constructed badly
+            let reqPath = cleanUrl.pathname + cleanUrl.search;
+
+            // Remove the leading slash if the path is actually a full http URL
+            if (reqPath.startsWith('/http')) {
+                reqPath = reqPath.substring(1);
+            }
+
+            if (reqPath.startsWith('http')) {
+                targetUrl = reqPath;
+            } else {
+                targetUrl = `${targetBase}${reqPath}`;
+            }
+        }
+        const corsHeaders = {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'range, content-type',
+            'Access-Control-Expose-Headers': 'content-length, content-range, content-type, x-ratelimit-limit, x-ratelimit-remaining, x-ratelimit-reset'
+        };
+
+        if (request.method === 'OPTIONS') {
+            return new Response(null, { headers: corsHeaders });
+        }
+
+        // 3. Prepare Upstream Request
+        const proxyHeaders = new Headers();
+        const originalHeaders = new Headers(request.headers);
+
+        if (originalHeaders.has('range')) proxyHeaders.set('range', originalHeaders.get('range')!);
+
+        // MUST strip original host header so Cloudflare fetches the targetUrl's host instead of the proxy's host
+        for (const [key, value] of originalHeaders.entries()) {
+            if (key.toLowerCase() !== 'host') {
+                proxyHeaders.set(key, value);
+            }
+        }
+
+        // STEALTH: Override User-Agent
+        proxyHeaders.set('user-agent', getRandomUserAgent());
+
+        // Spoof Referer dynamically
+        proxyHeaders.set('Referer', targetBase + '/');
+
+        // HIGH FIDELITY Headers
+        proxyHeaders.set('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8');
+        proxyHeaders.set('Accept-Language', 'en-US,en;q=0.9');
+        proxyHeaders.set('Sec-Fetch-Dest', 'iframe');
+        proxyHeaders.set('Sec-Fetch-Mode', 'navigate');
+        proxyHeaders.set('Sec-Fetch-Site', 'cross-site');
+        proxyHeaders.set('Upgrade-Insecure-Requests', '1');
+
+        // IP SPOOFING to bypass bandwidth limits and ad targeting
+        const spoofedIp = `${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
+        proxyHeaders.set('X-Forwarded-For', spoofedIp);
+        proxyHeaders.set('True-Client-IP', spoofedIp);
+        proxyHeaders.set('CF-Connecting-IP', spoofedIp);
+
+        try {
+            const upstreamResponse = await fetch(targetUrl, {
+                method: request.method,
+                headers: proxyHeaders,
+                redirect: 'follow'
+            });
+
+            // 4. Prepare Downstream Response
+            const responseHeaders = new Headers(upstreamResponse.headers);
+
+            // SECURITY BYPASS: Strip framing protections universally
+            // Essential to allow embedding in our frontend iframe
+            responseHeaders.delete('x-frame-options');
+            responseHeaders.delete('content-security-policy');
+            responseHeaders.delete('x-content-type-options');
+
+            Object.entries(corsHeaders).forEach(([k, v]) => responseHeaders.set(k, v));
+            Object.entries(rateLimitHeaders).forEach(([k, v]) => responseHeaders.set(k, v));
+
+            // OPTIMIZATION: Aggressive Caching for Static Assets
+            const contentType = responseHeaders.get('content-type') || '';
+            const pathEnd = targetUrl.split('?')[0].split('.').pop()?.toLowerCase();
+            const isStatic = ['ts', 'jpg', 'png', 'jpeg', 'gif', 'css', 'js', 'woff', 'woff2'].includes(pathEnd || '');
+
+            if (isStatic) {
+                // Cache for 1 day
+                responseHeaders.set('Cache-Control', 'public, max-age=86400');
+            }
+
+
+
+            // HANDLE HTML: Inject Fixes & Ad Blockers
+            if (contentType.includes('text/html')) {
+                let html = await upstreamResponse.text();
+
+                // Base domain for injection scripts
+                const baseDomain = targetBase + '/';
+                const injectedCode = getInjectedScript(baseDomain, provider);
+
+                // Inject at the very top of <head>
+                if (html.includes('<head>')) {
+                    html = html.replace('<head>', '<head>' + injectedCode);
+                } else {
+                    html = injectedCode + html;
+                }
+
+                // Set cookies so dynamic chunk requests know which upstream to use and if rate limit is bypassed
+                responseHeaders.append('Set-Cookie', `_provider=${provider}; Path=/; SameSite=None; Secure; Max-Age=3600`);
+                if (isBypassed) {
+                    responseHeaders.append('Set-Cookie', `_admin_bypass=true; Path=/; SameSite=None; Secure; Max-Age=3600`);
+                }
+
+                return new Response(html, {
+                    status: upstreamResponse.status,
+                    headers: responseHeaders
+                });
+            }
+
+            // HANDLE JAVASCRIPT: Strip Frame-busting Scripts
+            if (contentType.includes('javascript') || contentType.includes('application/x-javascript')) {
+                let js = await upstreamResponse.text();
+
+                // Replace common frame-busting equality checks with "false"
+                js = js.replace(/window\.top\s*!={1,2}\s*window\.self/g, "false");
+                js = js.replace(/window\.top\s*!={1,2}\s*self/g, "false");
+                js = js.replace(/top\s*!={1,2}\s*self/g, "false");
+                js = js.replace(/window\.parent\s*!={1,2}\s*window/g, "false");
+                js = js.replace(/parent\s*!={1,2}\s*window/g, "false");
+
+                // Sometimes they do: if(window.top.location !== window.location)
+                js = js.replace(/window\.top\.location\s*!={1,2}\s*window\.location/g, "false");
+                js = js.replace(/top\.location\s*!={1,2}\s*location/g, "false");
+
+                // Also strip direct assignment framebusting like top.location = self.location
+                js = js.replace(/top\.location\s*=/g, "let dummy_location =");
+                js = js.replace(/window\.top\.location\s*=/g, "let dummy_location =");
+
+                return new Response(js, {
+                    status: upstreamResponse.status,
+                    headers: responseHeaders
+                });
+            }
+
+            // For non-HTML/JS (video segments, images, etc.), stream directly
+            return new Response(upstreamResponse.body, {
+                status: upstreamResponse.status,
+                headers: responseHeaders
+            });
+
+        } catch (error: any) {
+            return new Response(`Proxy Error: ${error.message}`, {
+                status: 502,
+                headers: { ...corsHeaders, ...rateLimitHeaders }
+            });
+        }
+    }
+};

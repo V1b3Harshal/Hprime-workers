@@ -1,0 +1,13 @@
+name = "curator-ai"
+main = "src/index.ts"
+compatibility_date = "2024-02-08"
+
+# AI Binding for Llama 3
+[ai]
+binding = "AI"
+
+# KV Cache for storing AI results (Smart Caching)
+[[kv_namespaces]]
+# ID will be updated by user after creating namespace on new account
+binding = "CACHE"
+id = "38909afec6894ea68a38e9a61292c59f"

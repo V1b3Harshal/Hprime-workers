@@ -1,0 +1,621 @@
+//content-proxy\src\index.ts - UPGRADED VERSION
+import { ExecutionContext, KVNamespace } from '@cloudflare/workers-types';
+
+export interface Env {
+    TMDB_API_KEY: string;
+    TMDB_KEYS?: string; // Comma-separated keys for rotation
+    TRAKT_CLIENT_ID: string;
+    CACHE: KVNamespace;
+}
+
+const CACHE_VERSION = 'v4'; // Increment to bust all caches
+
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-User-Email, X-Admin-Key',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'X-XSS-Protection': '1; mode=block',
+};
+
+// Cache TTLs (Seconds)
+const TTL = {
+    DETAILS: 86400, // 24 Hours
+    TRENDING: 3600, // 1 Hour
+    DISCOVER: 14400, // 4 Hours
+    BATCH: 7200,    // 2 Hours
+    TRAKT_RECOMMENDATIONS: 86400, // 24 Hours
+    CLASSICS: 604800, // 7 Days (for old movies that won't change)
+};
+
+// Rate Limiting: 500 requests per hour per user, 300 per hour per IP
+const RATE_LIMITS = {
+    perUser: { limit: 500, window: 3600 },
+    perIP: { limit: 300, window: 3600 }
+};
+
+// Request deduplication map
+const pendingRequests = new Map<string, Promise<any>>();
+
+export default {
+    async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+        if (request.method === 'OPTIONS') return new Response(null, { headers: CORS_HEADERS });
+        if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method Not Allowed', { status: 405, headers: CORS_HEADERS });
+
+        const url = new URL(request.url);
+        const path = url.pathname;
+        const searchParams = url.searchParams;
+
+        // Get identifiers for rate limiting
+        const userEmail = request.headers.get('X-User-Email');
+        const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
+        const adminKey = request.headers.get('X-Admin-Key') || url.searchParams.get('admin_key');
+
+        // --- BYPASS CHECK (Admins) ---
+        const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
+        const isBypassed = adminKey === BYPASS_KEY;
+
+        // --- RATE LIMITING ---
+        if (!isBypassed) {
+            // Check IP-based rate limit first (prevents single attacker)
+            const ipLimit = await checkRateLimit(env.CACHE, `ip:${clientIP}`, RATE_LIMITS.perIP.limit, RATE_LIMITS.perIP.window);
+            if (!ipLimit.allowed) {
+                return new Response(JSON.stringify({
+                    error: 'Rate limit exceeded',
+                    retry_after: Math.ceil(ipLimit.retry_after),
+                    limit: RATE_LIMITS.perIP.limit
+                }), { status: 429, headers: CORS_HEADERS });
+            }
+
+            // Check user-based rate limit if authenticated (more generous)
+            if (userEmail) {
+                const userLimit = await checkRateLimit(env.CACHE, `user:${userEmail}`, RATE_LIMITS.perUser.limit, RATE_LIMITS.perUser.window);
+                if (!userLimit.allowed) {
+                    return new Response(JSON.stringify({
+                        error: 'Rate limit exceeded',
+                        retry_after: Math.ceil(userLimit.retry_after),
+                        limit: RATE_LIMITS.perUser.limit
+                    }), { status: 429, headers: CORS_HEADERS });
+                }
+            }
+        }
+
+        // --- ROUTER ---
+
+        // /movie/:id or /tv/:id
+        if (path.match(/^\/(movie|tv)\/\d+$/)) {
+            return handleDetails(request, path, searchParams, env, ctx);
+        }
+
+        // /trending/:type/:time
+        if (path.match(/^\/trending\/(movie|tv|all)\/(day|week)$/)) {
+            return handleGeneric(request, path, searchParams, env, ctx, TTL.TRENDING);
+        }
+
+        // NEW: /regional/:type/:country/:list
+        // e.g. /regional/movie/IN/trending
+        if (path.match(/^\/regional\/(movie|tv)\/[A-Z]{2}\/(trending|popular|top_rated)$/)) {
+            return handleRegional(request, path, searchParams, env, ctx);
+        }
+
+        // /movie/:list or /tv/:list
+        if (path.match(/^\/(movie|tv)\/(now_playing|popular|top_rated|upcoming|airing_today|on_the_air)$/)) {
+            return handleGeneric(request, path, searchParams, env, ctx, TTL.DISCOVER);
+        }
+
+        // /discover/movie or /discover/tv
+        if (path.startsWith('/discover/')) {
+            return handleGeneric(request, path, searchParams, env, ctx, TTL.DISCOVER);
+        }
+
+        // /batch
+        if (path === '/batch') {
+            return handleBatch(request, searchParams, env, ctx);
+        }
+
+        // /trakt/recommendations/:type/:id
+        if (path.startsWith('/trakt/recommendations/')) {
+            const pathParts = path.split('/');
+            const type = pathParts[3];
+            const id = pathParts[4];
+
+            if (!type || !id) return errorResponse('Missing type or ID in path');
+            if (type !== 'movie' && type !== 'tv') return errorResponse('Invalid type');
+
+            return handleTraktRecommendation(request, type, id, env, ctx);
+        }
+
+        // /image/ proxy
+        if (path.startsWith('/image/')) {
+            return handleImageProxy(path, searchParams, env);
+        }
+
+        // /tv/:id/season/:season_number
+        if (path.match(/^\/tv\/\d+\/season\/\d+$/)) {
+            return handleSeason(request, path, searchParams, env, ctx);
+        }
+
+        return new Response('Not Found', { status: 404, headers: CORS_HEADERS });
+    }
+};
+
+// --- HANDLERS ---
+
+async function handleDetails(request: Request, path: string, params: URLSearchParams, env: Env, ctx: ExecutionContext) {
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}?${params.toString()}`));
+
+    // 1. Stale-While-Revalidate: Check Cloudflare Edge Cache
+    const cache = caches.default;
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    // 2. Request Deduplication
+    return dedupFetch(cacheKey.url, async () => {
+        // Auto-append details we need
+        if (!params.has('append_to_response')) {
+            params.append('append_to_response', 'credits,videos,similar,recommendations,images');
+        }
+        if (!params.has('include_image_language')) {
+            params.append('include_image_language', 'en,null');
+        }
+
+        const data = await fetchTMDB(path, params, env);
+        if (!data) return errorResponse('Failed to fetch from TMDB');
+
+        const mappedData = mapDetails(data);
+
+        // Determine TTL based on content age
+        const releaseYear = extractYear(data.release_date || data.first_air_date);
+        const ttl = (releaseYear && releaseYear < 2020) ? TTL.CLASSICS : TTL.DETAILS;
+
+        const response = jsonResponse(mappedData, false, ttl);
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+        return response;
+    });
+}
+
+async function handleGeneric(request: Request, path: string, params: URLSearchParams, env: Env, ctx: ExecutionContext, ttl: number) {
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}?${params.toString()}`));
+    const cache = caches.default;
+
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    return dedupFetch(cacheKey.url, async () => {
+        const data = await fetchTMDB(path, params, env);
+        if (!data) return errorResponse('Failed to fetch from TMDB');
+
+        if (data.results) {
+            data.results = mapResults(data.results);
+        }
+
+        const response = jsonResponse(data, false, ttl);
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+        return response;
+    });
+}
+
+// NEW: Regional Content Handler
+async function handleRegional(request: Request, path: string, params: URLSearchParams, env: Env, ctx: ExecutionContext) {
+    // Parse path: /regional/movie/IN/trending
+    const parts = path.split('/');
+    const type = parts[2]; // movie or tv
+    const country = parts[3]; // IN, KR, JP, etc
+    const list = parts[4]; // trending, popular, top_rated
+
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}?${params.toString()}`));
+    const cache = caches.default;
+
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    return dedupFetch(cacheKey.url, async () => {
+        // Use discover endpoint with region filters
+        const discoverPath = `/discover/${type}`;
+        const p = new URLSearchParams(params);
+
+        // Add regional filters
+        p.set('with_origin_country', country);
+        p.set('sort_by', list === 'trending' ? 'popularity.desc' :
+            list === 'top_rated' ? 'vote_average.desc' : 'popularity.desc');
+
+        if (list === 'top_rated') {
+            p.set('vote_count.gte', '100'); // Minimum votes for regional content
+        }
+
+        const data = await fetchTMDB(discoverPath, p, env);
+        if (!data) return errorResponse('Failed to fetch regional content');
+
+        if (data.results) {
+            data.results = mapResults(data.results);
+        }
+
+        const response = jsonResponse(data, false, TTL.TRENDING);
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+        return response;
+    });
+}
+
+async function handleBatch(request: Request, params: URLSearchParams, env: Env, ctx: ExecutionContext) {
+    const configsStr = params.get('configs');
+    if (!configsStr) return errorResponse('Missing configs');
+
+    let configs: any[] = [];
+    try {
+        configs = JSON.parse(configsStr);
+    } catch (e) {
+        return errorResponse('Invalid JSON in configs');
+    }
+
+    const configHash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(configsStr)).then(b =>
+        Array.from(new Uint8Array(b)).map(b => b.toString(16).padStart(2, '0')).join('')
+    );
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}?hash=${configHash}`));
+    const cache = caches.default;
+
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    const results: Record<string, any[]> = {};
+
+    const promises = configs.map(async (config) => {
+        try {
+            const subParams = new URLSearchParams(config.params || {});
+            const data = await fetchTMDB(config.endpoint, subParams, env);
+
+            if (data && data.results) {
+                results[config.id] = mapResults(data.results);
+            } else {
+                results[config.id] = [];
+            }
+        } catch (e) {
+            results[config.id] = [];
+        }
+    });
+
+    await Promise.all(promises);
+
+    // Hero Enrichment (Logo)
+    if (configs.length > 0) {
+        const firstId = configs[0].id;
+        const items = results[firstId];
+        if (items && items.length > 0) {
+            const hero = items[0];
+            const type = hero.type || (hero.title ? 'movie' : 'tv');
+
+            try {
+                const images = await fetchTMDB(`/${type}/${hero.id}/images`, new URLSearchParams({ include_image_language: 'en,null' }), env);
+                if (images && images.logos && images.logos.length > 0) {
+                    hero.logoPath = images.logos[0].file_path;
+                }
+            } catch (e) { /* Ignore logo failure */ }
+        }
+    }
+
+    const response = jsonResponse(results, false, TTL.BATCH);
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    return response;
+}
+
+async function handleImageProxy(path: string, params: URLSearchParams, env: Env) {
+    const cleanPath = path.replace('/image', '');
+    const url = `https://image.tmdb.org${cleanPath}`;
+
+    const resp = await fetch(url);
+    const newHeaders = new Headers(resp.headers);
+    newHeaders.set('Access-Control-Allow-Origin', '*');
+
+    return new Response(resp.body, {
+        status: resp.status,
+        headers: newHeaders
+    });
+}
+
+async function handleSeason(request: Request, path: string, params: URLSearchParams, env: Env, ctx: ExecutionContext) {
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}?${params.toString()}`));
+    const cache = caches.default;
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    return dedupFetch(cacheKey.url, async () => {
+        const data = await fetchTMDB(path, params, env);
+        if (!data) return errorResponse('Failed to fetch from TMDB');
+
+        const mapped = mapSeason(data);
+        const response = jsonResponse(mapped, false, TTL.DETAILS);
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+        return response;
+    });
+}
+
+async function handleTraktRecommendation(request: Request, type: string, id: string, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const cacheKey = new Request(new URL(`${request.url.split('?')[0]}`));
+    const cache = caches.default;
+
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
+    try {
+        // Get Trakt ID from TMDB ID
+        const lookupUrl = "https://api.trakt.tv/search/tmdb/" + id + "?type=" + type;
+        const lookupRes = await fetch(lookupUrl, {
+            headers: {
+                'trakt-api-version': '2',
+                'trakt-api-key': env.TRAKT_CLIENT_ID
+            }
+        });
+
+        if (!lookupRes.ok) {
+            return new Response(JSON.stringify({ success: true, data: [] }), { headers: CORS_HEADERS });
+        }
+
+        const lookupData: any = await lookupRes.json();
+        if (!lookupData || lookupData.length === 0) {
+            return new Response(JSON.stringify({ success: true, data: [] }), { headers: CORS_HEADERS });
+        }
+
+        const traktId = lookupData[0]?.[type]?.ids?.trakt;
+        if (!traktId) return new Response(JSON.stringify({ success: true, data: [] }), { headers: CORS_HEADERS });
+
+        // Get Related Content
+        const endpointType = type === 'movie' ? 'movies' : 'shows';
+        const relatedUrl = "https://api.trakt.tv/" + endpointType + "/" + traktId + "/related?limit=10";
+
+        const relatedRes = await fetch(relatedUrl, {
+            headers: {
+                'trakt-api-version': '2',
+                'trakt-api-key': env.TRAKT_CLIENT_ID
+            }
+        });
+
+        if (!relatedRes.ok) {
+            return new Response(JSON.stringify({ success: true, data: [] }), { headers: CORS_HEADERS });
+        }
+
+        const relatedData: any = await relatedRes.json();
+
+        // Map to TMDB objects
+        const results: any[] = [];
+
+        const fetchPromises = relatedData.map(async (item: any) => {
+            const tmdbId = item.ids?.tmdb;
+            if (tmdbId) {
+                try {
+                    const data = await fetchTMDB("/" + type + "/" + tmdbId, new URLSearchParams(), env);
+                    if (data && !data.status_message) {
+                        const card = {
+                            id: data.id,
+                            title: data.title || data.name,
+                            name: data.name || data.title,
+                            posterPath: data.poster_path,
+                            backdropPath: data.backdrop_path,
+                            voteAverage: data.vote_average,
+                            type: data.media_type || (data.title ? 'movie' : 'tv'),
+                            overview: data.overview,
+                            releaseDate: data.release_date || data.first_air_date,
+                            genres: (data.genres || []).map((g: any) => ({ id: g.id, name: g.name }))
+                        };
+                        results.push(card);
+                    }
+                } catch (e) { /* skip */ }
+            }
+        });
+
+        await Promise.all(fetchPromises);
+
+        const response = jsonResponse(results, false, TTL.TRAKT_RECOMMENDATIONS);
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+        return response;
+
+    } catch (error: any) {
+        console.error('Trakt Error:', error);
+        return errorResponse(`Trakt Error: ${error.message}`);
+    }
+}
+
+// --- HELPER FUNCTIONS ---
+
+function jsonResponse(data: any, cached: boolean, ttl?: number) {
+    const headers: Record<string, string> = {
+        ...CORS_HEADERS,
+        'Content-Type': 'application/json',
+        'X-Cache-Status': cached ? 'HIT' : 'MISS'
+    };
+
+    if (ttl) {
+        headers['Cache-Control'] = `public, s-maxage=${ttl}, max-age=${ttl}`;
+    }
+
+    return new Response(JSON.stringify({ success: true, data: data }), {
+        headers
+    });
+}
+
+function errorResponse(msg: string) {
+    return new Response(JSON.stringify({ success: false, error: msg }), {
+        status: 500,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' }
+    });
+}
+
+function mapResults(results: any[]): any[] {
+    return results.slice(0, 24).map((item: any) => ({
+        id: item.id,
+        title: item.title || item.name,
+        name: item.name || item.title,
+        posterPath: item.poster_path,
+        backdropPath: item.backdrop_path,
+        voteAverage: item.vote_average,
+        type: item.media_type || (item.title ? 'movie' : 'tv'),
+        overview: item.overview,
+        releaseDate: item.release_date || item.first_air_date,
+        genres: (item.genre_ids || []).map((id: number) => ({ id, name: '' }))
+    }));
+}
+
+function mapDetails(item: any): any {
+    return {
+        id: item.id,
+        name: item.name || item.title,
+        title: item.title || item.name,
+        originalName: item.original_name || item.original_title,
+        originalLanguage: item.original_language,
+        overview: item.overview,
+        posterPath: item.poster_path,
+        backdropPath: item.backdrop_path,
+        mediaType: item.title ? 'movie' : 'tv',
+        type: item.title ? 'movie' : 'tv',
+        releaseDate: item.release_date,
+        firstAirDate: item.first_air_date,
+        lastAirDate: item.last_air_date,
+        voteAverage: item.vote_average,
+        voteCount: item.vote_count,
+        popularity: item.popularity,
+        status: item.status,
+        logoPath: item.images?.logos?.[0]?.file_path,
+        lastEpisodeToAir: item.last_episode_to_air,
+        nextEpisodeToAir: item.next_episode_to_air,
+        genres: item.genres || [],
+        excludedGenres: [],
+        numberOfSeasons: item.number_of_seasons,
+        numberOfEpisodes: item.number_of_episodes,
+        seasons: item.seasons,
+        credits: mapCredits(item.credits),
+        networks: item.networks,
+        productionCompanies: item.production_companies,
+        productionCountries: item.production_countries,
+        createdBy: item.created_by?.map((c: any) => ({ ...c, profilePath: c.profile_path })),
+        originCountry: item.origin_country,
+        homepage: item.homepage,
+        tagline: item.tagline,
+        runtime: item.runtime,
+        adult: item.adult,
+        images: item.images,
+        videos: item.videos,
+        similar: item.similar ? { ...item.similar, results: mapResults(item.similar.results || []) } : undefined,
+        recommendations: item.recommendations ? { ...item.recommendations, results: mapResults(item.recommendations.results || []) } : undefined
+    };
+}
+
+function mapCredits(credits: any): any {
+    if (!credits) return undefined;
+    return {
+        cast: credits.cast?.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            character: c.character,
+            profilePath: c.profile_path,
+            order: c.order
+        })) || [],
+        crew: credits.crew?.map((c: any) => ({
+            id: c.id,
+            name: c.name,
+            job: c.job,
+            department: c.department,
+            profilePath: c.profile_path
+        })) || []
+    };
+}
+
+function mapSeason(data: any): any {
+    return {
+        id: data.id,
+        name: data.name,
+        overview: data.overview,
+        posterPath: data.poster_path,
+        seasonNumber: data.season_number,
+        airDate: data.air_date,
+        episodes: data.episodes?.map((ep: any) => ({
+            id: ep.id,
+            name: ep.name,
+            overview: ep.overview,
+            voteAverage: ep.vote_average,
+            voteCount: ep.vote_count,
+            airDate: ep.air_date,
+            episodeNumber: ep.episode_number,
+            seasonNumber: ep.season_number,
+            stillPath: ep.still_path,
+            runtime: ep.runtime
+        })) || []
+    };
+}
+
+// Request Deduplication
+async function dedupFetch<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+    if (pendingRequests.has(key)) {
+        return await pendingRequests.get(key) as T;
+    }
+
+    const promise = fetcher();
+    pendingRequests.set(key, promise);
+
+    try {
+        return await promise;
+    } finally {
+        pendingRequests.delete(key);
+    }
+}
+
+// Rate Limiting
+async function checkRateLimit(cache: KVNamespace, identifier: string, limit: number, window: number) {
+    const currentWindow = Math.floor(Date.now() / 1000 / window);
+    const limitKey = `ratelimit:${identifier}:${currentWindow}`;
+
+    try {
+        const countStr = await cache.get(limitKey);
+        const count = countStr ? parseInt(countStr) : 0;
+
+        if (count >= limit) {
+            const timeInWindow = Date.now() / 1000 % window;
+            return { allowed: false, retry_after: window - timeInWindow };
+        }
+
+        await cache.put(limitKey, (count + 1).toString(), { expirationTtl: window });
+        return { allowed: true, retry_after: 0 };
+    } catch (e) {
+        // Fallback gracefully on KV free-tier failure
+        console.warn(`KV Rate limit bypassed due to error: ${e}`)
+        return { allowed: true, retry_after: 0 };
+    }
+}
+
+// Round-Robin Key Rotation
+async function fetchTMDB(endpoint: string, params: URLSearchParams, env: Env): Promise<any> {
+    const keys = env.TMDB_KEYS ? env.TMDB_KEYS.split(',').map(k => k.trim()) : [env.TMDB_API_KEY];
+    if (!keys.length) return null;
+
+    let startIndex = Math.floor(Math.random() * keys.length);
+    const MAX_ATTEMPTS = Math.min(keys.length, 3);
+
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+        const key = keys[(startIndex + i) % keys.length];
+        if (!key) continue;
+
+        const p = new URLSearchParams(params);
+        p.set('api_key', key);
+        p.set('language', 'en-US');
+
+        const url = `https://api.themoviedb.org/3${endpoint}?${p.toString()}`;
+
+        try {
+            const resp = await fetch(url);
+            if (resp.status === 429) {
+                console.warn(`Rate Limit on key ${key.slice(0, 4)}...`);
+                continue;
+            }
+            if (!resp.ok) continue;
+
+            return await resp.json();
+        } catch (e) {
+            console.error(e);
+        }
+    }
+    return null;
+}
+
+function extractYear(dateStr: string | undefined): number | null {
+    if (!dateStr) return null;
+    const year = parseInt(dateStr.split('-')[0]);
+    return isNaN(year) ? null : year;
+}
