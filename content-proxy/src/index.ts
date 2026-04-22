@@ -265,7 +265,7 @@ async function handleBatch(request: Request, params: URLSearchParams, env: Env, 
             const data = await fetchTMDB(config.endpoint, subParams, env);
 
             if (data && data.results) {
-                results[config.id] = mapResults(data.results);
+                results[config.id] = mapResults(data.results, 24);
             } else {
                 results[config.id] = [];
             }
@@ -439,8 +439,9 @@ function errorResponse(msg: string) {
     });
 }
 
-function mapResults(results: any[]): any[] {
-    return results.slice(0, 24).map((item: any) => ({
+function mapResults(results: any[], limit?: number): any[] {
+    const sliced = limit ? results.slice(0, limit) : results;
+    return sliced.map((item: any) => ({
         id: item.id,
         title: item.title || item.name,
         name: item.name || item.title,
