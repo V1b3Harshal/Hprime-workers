@@ -581,7 +581,7 @@ async function checkRateLimit(cache: KVNamespace, identifier: string, limit: num
     }
 }
 
-// Round-Robin Key Rotation
+// Round-Robin Key Rotation with timeout + backoff
 async function fetchTMDB(endpoint: string, params: URLSearchParams, env: Env): Promise<any> {
     const keys = env.TMDB_KEYS ? env.TMDB_KEYS.split(',').map(k => k.trim()) : [env.TMDB_API_KEY];
     if (!keys.length) return null;
@@ -600,16 +600,27 @@ async function fetchTMDB(endpoint: string, params: URLSearchParams, env: Env): P
         const url = `https://api.themoviedb.org/3${endpoint}?${p.toString()}`;
 
         try {
-            const resp = await fetch(url);
+            // Abort if TMDB doesn't respond within 4s — prevents worker hanging
+            const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
             if (resp.status === 429) {
                 console.warn(`Rate Limit on key ${key.slice(0, 4)}...`);
+                if (i < MAX_ATTEMPTS - 1) await new Promise(r => setTimeout(r, 600));
                 continue;
             }
-            if (!resp.ok) continue;
+            if (!resp.ok) {
+                if (i < MAX_ATTEMPTS - 1) await new Promise(r => setTimeout(r, 300));
+                continue;
+            }
 
             return await resp.json();
-        } catch (e) {
-            console.error(e);
+        } catch (e: any) {
+            // AbortError = timeout, TypeError = network issue
+            if (e.name === 'AbortError') {
+                console.error(`TMDB timeout (4s): ${endpoint}`);
+            } else {
+                console.error(`TMDB fetch error:`, e.message || e);
+            }
+            if (i < MAX_ATTEMPTS - 1) await new Promise(r => setTimeout(r, 300));
         }
     }
     return null;

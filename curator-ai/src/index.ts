@@ -1,8 +1,9 @@
 import { ExecutionContext, KVNamespace } from '@cloudflare/workers-types';
 
 export interface Env {
-    GROQ_API_KEY: string;
+    GROQ_API_KEY?: string;
     CACHE: KVNamespace;
+    AI: any;
 }
 
 const CORS_HEADERS = {
@@ -26,6 +27,9 @@ const FALLBACK_CATEGORIES = [
     { title: "Top Rated Classics", params: { sort_by: "vote_average.desc", "vote_count.gte": 5000, primary_release_date_lte: "2020-12-31" } },
     { title: "Hidden Gems", params: { sort_by: "vote_average.desc", "vote_count.gte": 500, "vote_count.lte": 2000 } }
 ];
+
+// Request deduplication for identical AI calls
+const pendingRequests = new Map<string, Promise<any>>();
 
 export default {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -80,55 +84,73 @@ export default {
             }
         } catch (e) { console.error('Cache read error', e); }
 
-        let result: any = {};
-
-        try {
-            if (mode === 'recommend') {
-                result = await handleRecommend(env, body.context, body.user_history, body.region);
-            } else if (mode === 'curate') {
-                result = await handleCurate(env, body.region);
-            } else {
-                return new Response('Invalid Mode', { status: 400, headers: CORS_HEADERS });
-            }
-
-            // Validate AI output
-            if (result.params && !validateTMDBParams(result.params)) {
-                console.warn('Invalid AI params, using fallback');
-                result = { categories: FALLBACK_CATEGORIES, source: 'fallback' };
-            }
-
-            const finalResponse = new Response(JSON.stringify(result), {
-                headers: {
-                    ...CORS_HEADERS,
-                    'Content-Type': 'application/json',
-                    'Cache-Control': `public, s-maxage=${CACHE_TTL}`,
-                    'X-Cache-Status': 'MISS'
-                }
-            });
-
-            // --- CACHE WRITE ---
-            // Only cache valid non-error responses for AI
-            if (result.categories !== FALLBACK_CATEGORIES) {
-                ctx.waitUntil(cache.put(cacheRequest, finalResponse.clone()));
-            }
-
-            return finalResponse;
-
-        } catch (error: any) {
-            console.error('AI Error:', error);
-            // Return fallback instead of error
-            return new Response(JSON.stringify({ categories: FALLBACK_CATEGORIES, source: 'fallback', error: error.message }), {
-                headers: CORS_HEADERS
+        // --- DEDUPLICATION ---
+        const dedupKey = `${mode}:${hash}`;
+        if (pendingRequests.has(dedupKey)) {
+            const result = await pendingRequests.get(dedupKey);
+            return new Response(JSON.stringify(result), {
+                headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'X-Cache-Status': 'DEDUP' }
             });
         }
+
+        const aiPromise = (async (): Promise<any> => {
+            let result: any = {};
+            try {
+                if (mode === 'recommend') {
+                    result = await handleRecommend(env, body.context, body.user_history, body.region);
+                } else if (mode === 'curate') {
+                    result = await handleCurate(env, body.region);
+                } else {
+                    return { error: 'Invalid Mode' };
+                }
+
+                // Validate AI output
+                if (result.params && !validateTMDBParams(result.params)) {
+                    console.warn('Invalid AI params, using fallback');
+                    result = { categories: FALLBACK_CATEGORIES, source: 'fallback' };
+                }
+                return result;
+            } catch (error: any) {
+                console.error('AI Error:', error);
+                return { categories: FALLBACK_CATEGORIES, source: 'fallback', error: error.message };
+            }
+        })();
+
+        pendingRequests.set(dedupKey, aiPromise);
+
+        let result: any;
+        try {
+            result = await aiPromise;
+        } finally {
+            pendingRequests.delete(dedupKey);
+        }
+
+        if (result.error === 'Invalid Mode') {
+            return new Response('Invalid Mode', { status: 400, headers: CORS_HEADERS });
+        }
+
+        const finalResponse = new Response(JSON.stringify(result), {
+            headers: {
+                ...CORS_HEADERS,
+                'Content-Type': 'application/json',
+                'Cache-Control': `public, s-maxage=${CACHE_TTL}`,
+                'X-Cache-Status': 'MISS'
+            }
+        });
+
+        // --- CACHE WRITE ---
+        // Only cache valid non-error responses for AI
+        if (result.categories !== FALLBACK_CATEGORIES) {
+            ctx.waitUntil(cache.put(cacheRequest, finalResponse.clone()));
+        }
+
+        return finalResponse;
     },
 };
 
 // --- HANDLERS ---
 
 async function handleRecommend(env: Env, userContext: string, history: string, region?: string) {
-    if (!env.GROQ_API_KEY) throw new Error("Missing GROQ_API_KEY");
-
     const regionContext = region ? `\nUSER REGION: ${region} (Prioritize content from this region if relevant)` : '';
 
     const systemPrompt = `
@@ -168,36 +190,24 @@ async function handleRecommend(env: Env, userContext: string, history: string, r
     const userPrompt = `USER CONTEXT: "${userContext}"${regionContext}\nUSER HISTORY: "${history || 'None'}"`;
 
     try {
-        const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${env.GROQ_API_KEY}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                model: "llama-3.3-70b-versatile",
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: userPrompt }
-                ],
-                response_format: { type: "json_object" },
-                temperature: 0.3,
-                max_tokens: 500
-            })
+        const aiResponse = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt }
+            ],
+            temperature: 0.3,
+            max_tokens: 500
         });
 
-        if (!resp.ok) throw new Error(`Groq ${resp.status}`);
-        const data = await resp.json() as any;
-        return JSON.parse(data.choices[0].message.content);
+        const text = aiResponse.response;
+        return JSON.parse(text);
     } catch (e) {
-        console.error('Groq error:', e);
+        console.error('AI error:', e);
         return { params: FALLBACK_CATEGORIES[0].params, reason: "Fallback recommendation", source: "fallback" };
     }
 }
 
 async function handleCurate(env: Env, region?: string) {
-    if (!env.GROQ_API_KEY) throw new Error("Missing GROQ_API_KEY");
-
     const regionContext = region ? `\nREGION: ${region} - Include at least one category showcasing ${region} cinema.` : '';
 
     const systemPrompt = `
@@ -220,36 +230,28 @@ async function handleCurate(env: Env, region?: string) {
     - NO text keywords, only numeric IDs or omit
     
     OUTPUT (JSON only):
-    [
-        {
-            "title": "Category Title",
-            "params": { ...TMDB filters... }
-        }
-    ]
+    {
+        "categories": [
+            {
+                "title": "Category Title",
+                "params": { ...TMDB filters... }
+            }
+        ]
+    }
     `;
 
     try {
-        const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${env.GROQ_API_KEY}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                model: "llama-3.3-70b-versatile",
-                messages: [{ role: "system", content: systemPrompt }],
-                response_format: { type: "json_object" },
-                temperature: 0.7,
-                max_tokens: 1000
-            })
+        const aiResponse = await env.AI.run('@cf/meta/llama-3.1-8b-instruct', {
+            messages: [{ role: 'system', content: systemPrompt }],
+            temperature: 0.7,
+            max_tokens: 1000
         });
 
-        if (!resp.ok) throw new Error(`Groq ${resp.status}`);
-        const data = await resp.json() as any;
-        const parsed = JSON.parse(data.choices[0].message.content);
+        const text = aiResponse.response;
+        const parsed = JSON.parse(text);
         return parsed.categories || parsed; // Handle both formats
     } catch (e) {
-        console.error('Groq error:', e);
+        console.error('AI error:', e);
         return { categories: FALLBACK_CATEGORIES, source: "fallback" };
     }
 }

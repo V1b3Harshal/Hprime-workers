@@ -1,6 +1,6 @@
 name = "curator-ai"
 main = "src/index.ts"
-compatibility_date = "2024-02-08"
+compatibility_date = "2024-09-01"
 
 # AI Binding for Llama 3
 [ai]
