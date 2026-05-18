@@ -1,5 +1,5 @@
 //content-proxy\src\index.ts - UPGRADED VERSION
-import { ExecutionContext, KVNamespace } from '@cloudflare/workers-types';
+import { ExecutionContext, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
 
 export interface Env {
     TMDB_API_KEY: string;
@@ -28,6 +28,16 @@ const TTL = {
     TRAKT_RECOMMENDATIONS: 86400, // 24 Hours
     CLASSICS: 604800, // 7 Days (for old movies that won't change)
 };
+
+// Endpoints to pre-warm every hour via Cron Trigger
+const PREFETCH_TARGETS = [
+    { path: '/trending/movie/day', ttl: TTL.TRENDING },
+    { path: '/trending/tv/day', ttl: TTL.TRENDING },
+    { path: '/movie/popular', ttl: TTL.DISCOVER },
+    { path: '/tv/popular', ttl: TTL.DISCOVER },
+    { path: '/movie/now_playing', ttl: TTL.DISCOVER },
+    { path: '/tv/airing_today', ttl: TTL.DISCOVER },
+];
 
 // Rate Limiting: 500 requests per hour per user, 300 per hour per IP
 const RATE_LIMITS = {
@@ -137,6 +147,33 @@ export default {
         }
 
         return new Response('Not Found', { status: 404, headers: CORS_HEADERS });
+    },
+
+    // --- CRON TRIGGER: Pre-warm popular lists every hour ---
+    async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+        console.log(`[Cron] Starting content prefetch at ${event.scheduledTime}`);
+        const tmdbEnv = { ...env, TMDB_API_KEY: getNextTMDBKey(env) };
+
+        const jobs = PREFETCH_TARGETS.map(async (target) => {
+            try {
+                const data = await fetchTMDB(target.path, new URLSearchParams(), tmdbEnv);
+                if (!data) {
+                    console.warn(`[Cron] Failed to fetch ${target.path}`);
+                    return;
+                }
+                if (data.results) {
+                    data.results = mapResults(data.results);
+                }
+                const key = `prefetch${target.path.replace(/\//g, ':')}`;
+                await env.CACHE.put(key, JSON.stringify(data), { expirationTtl: target.ttl * 2 });
+                console.log(`[Cron] Prefetched and cached ${target.path}`);
+            } catch (e: any) {
+                console.error(`[Cron] Error prefetching ${target.path}:`, e.message || e);
+            }
+        });
+
+        await Promise.all(jobs);
+        console.log('[Cron] Content prefetch complete');
     }
 };
 
@@ -181,6 +218,22 @@ async function handleGeneric(request: Request, path: string, params: URLSearchPa
 
     const cachedResponse = await cache.match(cacheKey);
     if (cachedResponse) return cachedResponse;
+
+    // --- FAST PATH: Check cron-prefetched KV for default requests (no custom query params) ---
+    if (params.toString().length === 0) {
+        const prefetchKey = `prefetch${path.replace(/\//g, ':')}`;
+        try {
+            const prefetched = await env.CACHE.get(prefetchKey, 'json');
+            if (prefetched) {
+                const response = jsonResponse(prefetched, false, ttl);
+                // Also warm the edge cache for the next request
+                ctx.waitUntil(cache.put(cacheKey, response.clone()));
+                return response;
+            }
+        } catch (e) {
+            console.error('KV prefetch read error', e);
+        }
+    }
 
     return dedupFetch(cacheKey.url, async () => {
         const data = await fetchTMDB(path, params, env);
@@ -630,4 +683,12 @@ function extractYear(dateStr: string | undefined): number | null {
     if (!dateStr) return null;
     const year = parseInt(dateStr.split('-')[0]);
     return isNaN(year) ? null : year;
+}
+
+function getNextTMDBKey(env: Env): string {
+    if (!env.TMDB_KEYS) return env.TMDB_API_KEY;
+    const keys = env.TMDB_KEYS.split(',').map(k => k.trim()).filter(Boolean);
+    if (keys.length === 0) return env.TMDB_API_KEY;
+    const index = Math.floor(Date.now() / 1000) % keys.length;
+    return keys[index];
 }

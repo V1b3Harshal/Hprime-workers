@@ -1,4 +1,4 @@
-import { ExecutionContext, KVNamespace } from '@cloudflare/workers-types';
+import { ExecutionContext, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
 
 export interface Env {
     GROQ_API_KEY?: string;
@@ -62,6 +62,24 @@ export default {
             }
         } else if (isBypassed) {
             console.log(`Bypassing rate limit for Admin AI request`);
+        }
+
+        // --- FAST PATH: Serve pre-curated categories from Cron if available ---
+        if (mode === 'curate' && env.CACHE) {
+            try {
+                const prefetched = await env.CACHE.get('curated:global', 'json') as any;
+                if (prefetched && prefetched.categories) {
+                    const headers = new Headers({
+                        ...CORS_HEADERS,
+                        'Content-Type': 'application/json',
+                        'Cache-Control': `public, s-maxage=${CACHE_TTL}`,
+                        'X-Cache-Status': 'PREFETCH'
+                    });
+                    return new Response(JSON.stringify(prefetched), { headers });
+                }
+            } catch (e) {
+                console.error('KV pre-fetch read error', e);
+            }
         }
 
         // --- SMART CACHING (Hash Body) ---
@@ -146,6 +164,22 @@ export default {
 
         return finalResponse;
     },
+
+    // --- CRON TRIGGER: Runs every hour to pre-generate curated categories ---
+    async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+        console.log(`[Cron] Starting scheduled curation at ${event.scheduledTime}`);
+        try {
+            const result = await handleCurate(env);
+            if (result.categories && result.categories !== FALLBACK_CATEGORIES) {
+                await env.CACHE.put('curated:global', JSON.stringify(result), { expirationTtl: 7200 }); // 2h overlap
+                console.log('[Cron] Curated categories refreshed and stored in KV');
+            } else {
+                console.warn('[Cron] Curated result was empty or fallback; skipping KV write');
+            }
+        } catch (e: any) {
+            console.error('[Cron] Scheduled curation failed:', e.message || e);
+        }
+    }
 };
 
 // --- HANDLERS ---

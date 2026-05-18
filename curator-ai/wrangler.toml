@@ -11,3 +11,7 @@ binding = "AI"
 # ID will be updated by user after creating namespace on new account
 binding = "CACHE"
 id = "38909afec6894ea68a38e9a61292c59f"
+
+# Run every hour to pre-generate curated categories
+[triggers]
+crons = ["0 * * * *"]
