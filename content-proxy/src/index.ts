@@ -5,10 +5,15 @@ export interface Env {
     TMDB_API_KEY: string;
     TMDB_KEYS?: string; // Comma-separated keys for rotation
     TRAKT_CLIENT_ID: string;
+    WATCHMODE_API_KEY: string;
+    SUPABASE_URL: string;
+    SUPABASE_ANON_KEY: string;
     CACHE: KVNamespace;
 }
 
 const CACHE_VERSION = 'v4'; // Increment to bust all caches
+
+const pendingRequests = new Map<string, Promise<any>>();
 
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
@@ -45,8 +50,340 @@ const RATE_LIMITS = {
     perIP: { limit: 300, window: 3600 }
 };
 
-// Request deduplication map
-const pendingRequests = new Map<string, Promise<any>>();
+export interface CatalogRowConfig {
+    id: string;
+    title: string;
+    source: 'tmdb' | 'watchmode' | 'flixpatrol';
+    type: 'movie' | 'tv' | 'all';
+    isLarge?: boolean;
+    tmdbEndpoint?: string;
+    tmdbParams?: Record<string, string>;
+    watchmodeParams?: {
+        region: string;
+        types: string;
+        source_ids?: string;
+        genres?: string;
+        sort_by?: string;
+        limit?: number;
+    };
+    flixpatrolParams?: {
+        platform?: string;
+        media_type?: string;
+    };
+}
+
+const CATALOG_IN: CatalogRowConfig[] = [
+    {
+        id: 'trending_india',
+        title: 'Trending in India',
+        source: 'watchmode',
+        type: 'all',
+        isLarge: true,
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'netflix_india',
+        title: 'Trending on Netflix India',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'prime_india',
+        title: 'Trending on Prime Video India',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'hotstar_india',
+        title: 'Trending on Disney+ Hotstar',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'jiocinema_india',
+        title: 'Trending on JioCinema',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'apple_india',
+        title: 'Apple TV+ Originals',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'popular_netflix_india',
+        title: 'Popular on Netflix India',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
+    },
+    {
+        id: 'popular_prime_india',
+        title: 'Popular on Prime Video India',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'popularity_desc', limit: 20 }
+    },
+    {
+        id: 'bollywood_blockbusters',
+        title: 'Bollywood Blockbusters',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_original_language: 'hi', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'telugu_mass',
+        title: 'Telugu Mass Cinema',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_original_language: 'te', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'tamil_hits',
+        title: 'Tamil Hits',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_original_language: 'ta', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'malayalam_masterpieces',
+        title: 'Malayalam Masterpieces',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_original_language: 'ml', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'indian_web_series',
+        title: 'Indian Web Series',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_origin_country: 'IN', with_genres: '18,80', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'top_rated_indian',
+        title: 'Top Rated Indian Cinema',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_origin_country: 'IN', 'vote_average.gte': '7.5', 'vote_count.gte': '100', sort_by: 'vote_average.desc' }
+    },
+    {
+        id: 'family_movie_night',
+        title: 'Family Movie Night',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '10751', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'thrillers_india',
+        title: 'Edge-of-Seat Thrillers',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '53', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'scifi_india',
+        title: 'Sci-Fi & Fantasy',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '878,14', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'kdrama_wave',
+        title: 'K-Drama Wave',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_original_language: 'ko', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'anime_world',
+        title: 'Anime World',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_genres: '16', with_original_language: 'ja', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'comedies_india',
+        title: 'Laugh Out Loud Comedies',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '35', sort_by: 'popularity.desc' }
+    }
+];
+
+const CATALOG_GLOBAL: CatalogRowConfig[] = [
+    {
+        id: 'trending_global',
+        title: 'Trending Now',
+        source: 'tmdb',
+        type: 'all',
+        isLarge: true,
+        tmdbEndpoint: '/trending/all/day',
+        tmdbParams: {}
+    },
+    {
+        id: 'trending_netflix_global',
+        title: 'Trending on Netflix',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'trending_prime_global',
+        title: 'Trending on Prime Video',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'trending_disney_global',
+        title: 'Trending on Disney+',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'trending_hbo_global',
+        title: 'Trending on HBO Max',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '387', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'apple_global',
+        title: 'Apple TV+ Originals',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'popular_netflix_global',
+        title: 'Popular on Netflix',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
+    },
+    {
+        id: 'popular_hbo_global',
+        title: 'Popular on HBO Max',
+        source: 'watchmode',
+        type: 'all',
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '387', sort_by: 'popularity_desc', limit: 20 }
+    },
+    {
+        id: 'blockbuster_movies',
+        title: 'Blockbuster Movies',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { sort_by: 'revenue.desc', 'vote_count.gte': '1000' }
+    },
+    {
+        id: 'action_movies',
+        title: 'High Octane Action',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '28,12', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'scifi_global',
+        title: 'Sci-Fi & Fantasy',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '878,14', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'award_dramas',
+        title: 'Award-Winning Dramas',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '18', 'vote_average.gte': '7.5', 'vote_count.gte': '1000', sort_by: 'vote_average.desc' }
+    },
+    {
+        id: 'horror_movies',
+        title: 'Late Night Horror',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '27', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'comedies_global',
+        title: 'Laugh Out Loud Comedies',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': '200' }
+    },
+    {
+        id: 'binge_tv',
+        title: 'Binge-Worthy TV Shows',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { sort_by: 'popularity.desc', 'vote_count.gte': '500' }
+    },
+    {
+        id: 'crime_mystery_tv',
+        title: 'Gripping Crime & Mystery',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_genres: '80,9648', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'kdrama_global',
+        title: 'K-Drama Wave',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_original_language: 'ko', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'anime_global',
+        title: 'Anime World',
+        source: 'tmdb',
+        type: 'tv',
+        tmdbEndpoint: '/discover/tv',
+        tmdbParams: { with_genres: '16', with_original_language: 'ja', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'family_global',
+        title: 'Family Movie Night',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_genres: '10751', sort_by: 'popularity.desc' }
+    },
+    {
+        id: 'bollywood_global',
+        title: 'Bollywood Hits',
+        source: 'tmdb',
+        type: 'movie',
+        tmdbEndpoint: '/discover/movie',
+        tmdbParams: { with_original_language: 'hi', sort_by: 'popularity.desc' }
+    }
+];
 
 export default {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -124,6 +461,24 @@ export default {
             return handleBatch(request, searchParams, env, ctx);
         }
 
+        // /catalog/purge
+        if (path === '/catalog/purge' && isBypassed) {
+            const region = searchParams.get('region');
+            if (region) {
+                await env.CACHE.delete(`catalog:${region}`);
+                return new Response(JSON.stringify({ success: true, message: `Purged catalog:${region}` }), { status: 200, headers: CORS_HEADERS });
+            } else {
+                await env.CACHE.delete('catalog:IN');
+                await env.CACHE.delete('catalog:GLOBAL');
+                return new Response(JSON.stringify({ success: true, message: 'Purged all catalogs' }), { status: 200, headers: CORS_HEADERS });
+            }
+        }
+
+        // /catalog
+        if (path === '/catalog') {
+            return handleCatalog(searchParams, env);
+        }
+
         // /trakt/recommendations/:type/:id
         if (path.startsWith('/trakt/recommendations/')) {
             const pathParts = path.split('/');
@@ -174,6 +529,27 @@ export default {
 
         await Promise.all(jobs);
         console.log('[Cron] Content prefetch complete');
+
+        // Full catalog build (runs every execution, but KV TTL = 3 days
+        // means it only actually calls APIs when KV expires)
+        for (const region of ['IN', 'GLOBAL']) {
+            const kvKey = `catalog:${region}`;
+            try {
+                const existing = await env.CACHE.get(kvKey);
+                if (existing) {
+                    console.log(`[Cron] Catalog ${region} still fresh, skipping`);
+                    continue; // KV entry still valid, don't rebuild
+                }
+                console.log(`[Cron] Building catalog for ${region}...`);
+                const catalog = await buildCatalog(region, env);
+                await env.CACHE.put(kvKey, JSON.stringify(catalog), {
+                    expirationTtl: 259200 // 3 days
+                });
+                console.log(`[Cron] Catalog ${region} built and cached (${catalog.rows.length} rows)`);
+            } catch (e: any) {
+                console.error(`[Cron] Error building catalog for ${region}:`, e.message || e);
+            }
+        }
     }
 };
 
@@ -465,6 +841,221 @@ async function handleTraktRecommendation(request: Request, type: string, id: str
         console.error('Trakt Error:', error);
         return errorResponse(`Trakt Error: ${error.message}`);
     }
+}
+
+// --- CATALOG HANDLERS & HELPERS ---
+
+async function handleCatalog(params: URLSearchParams, env: Env) {
+    const region = params.get('region') || 'GLOBAL';
+    const key = `catalog:${region}`;
+    const cached = await env.CACHE.get(key, 'json');
+    if (cached) {
+        return jsonResponse(cached, true, 86400); // serve with 24h edge cache
+    }
+    // Fallback: build live (only happens if KV is empty)
+    const catalog = await buildCatalog(region, env);
+    return jsonResponse(catalog, false);
+}
+
+async function fetchHomepageCollections(region: string, env: Env): Promise<CatalogRowConfig[]> {
+    if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
+        console.warn('Supabase credentials missing, cannot fetch dynamic collections');
+        return [];
+    }
+
+    const url = `${env.SUPABASE_URL}/rest/v1/homepage_collections?select=*&region=eq.${region}&active=eq.true&order=position.asc`;
+    const headers = {
+        'apikey': env.SUPABASE_ANON_KEY,
+        'Authorization': `Bearer ${env.SUPABASE_ANON_KEY}`,
+    };
+    
+    try {
+        const res = await fetch(url, { headers });
+        if (!res.ok) {
+            throw new Error(`Supabase returned status ${res.status}`);
+        }
+        const rows: any = await res.json();
+        if (!rows || rows.length === 0) {
+            return [];
+        }
+        
+        return rows.map((row: any) => {
+            const config: CatalogRowConfig = {
+                id: row.id,
+                title: row.title,
+                source: row.source,
+                type: row.content_type || 'all',
+                isLarge: row.is_large || false
+            };
+            
+            if (row.source === 'tmdb') {
+                config.tmdbEndpoint = row.params?.endpoint || '/discover/movie';
+                const tmdbParams: Record<string, string> = {};
+                if (row.params) {
+                    for (const [key, val] of Object.entries(row.params)) {
+                        if (key !== 'endpoint') {
+                            tmdbParams[key] = String(val);
+                        }
+                    }
+                }
+                config.tmdbParams = tmdbParams;
+            } else if (row.source === 'watchmode') {
+                config.watchmodeParams = {
+                    region: row.params?.region || (row.region === 'IN' ? 'IN' : 'US'),
+                    types: row.params?.types || (row.content_type === 'movie' ? 'movie' : row.content_type === 'tv' ? 'tv' : 'movie,tv_series'),
+                    source_ids: row.params?.source_ids,
+                    genres: row.params?.genres,
+                    sort_by: row.params?.sort_by || 'relevance_desc',
+                    limit: row.params?.limit ? Number(row.params.limit) : 20
+                };
+            } else if (row.source === 'flixpatrol') {
+                config.flixpatrolParams = {
+                    platform: row.params?.platform,
+                    media_type: row.params?.media_type || row.content_type || 'all'
+                };
+            }
+            
+            return config;
+        });
+    } catch (err: any) {
+        console.error(`Failed to fetch homepage collections from Supabase:`, err.message || err);
+        return [];
+    }
+}
+
+async function fetchFlixpatrolRow(config: CatalogRowConfig, region: string, env: Env) {
+    if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
+        console.warn('Supabase credentials missing, cannot fetch FlixPatrol row');
+        return [];
+    }
+
+    const p = config.flixpatrolParams || {};
+    const platform = p.platform || 'netflix';
+    const mediaType = p.media_type || 'all';
+
+    // Construct PostgREST query url
+    let url = `${env.SUPABASE_URL}/rest/v1/daily_streaming_charts?select=tmdb_id,media_type,title&region=eq.${region}&platform=ilike.%25${platform}%25&order=rank.asc`;
+    if (mediaType === 'movie' || mediaType === 'tv') {
+        url += `&media_type=eq.${mediaType}`;
+    }
+
+    const headers: Record<string, string> = {
+        'apikey': env.SUPABASE_ANON_KEY,
+        'Authorization': `Bearer ${env.SUPABASE_ANON_KEY}`,
+    };
+
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+        console.error(`Supabase returned status ${res.status} for FlixPatrol row ${config.title}`);
+        return [];
+    }
+    const data: any = await res.json();
+    const items = data || [];
+
+    // Hydrate each title with TMDB data
+    const hydrated = await Promise.all(
+        items.slice(0, 20).map(async (item: any) => {
+            if (!item.tmdb_id) return null;
+            const type = item.media_type === 'movie' ? 'movie' : 'tv';
+            const details = await fetchTMDB(`/${type}/${item.tmdb_id}`, new URLSearchParams(), env);
+            if (!details || details.status_message) return null;
+            return {
+                id: details.id,
+                title: details.title || details.name,
+                name: details.name || details.title,
+                posterPath: details.poster_path,
+                backdropPath: details.backdrop_path,
+                voteAverage: details.vote_average,
+                type: type,
+                overview: details.overview,
+                releaseDate: details.release_date || details.first_air_date,
+                genres: (details.genres || []).map((g: any) => ({ id: g.id, name: g.name }))
+            };
+        })
+    );
+    return hydrated.filter(Boolean);
+}
+
+async function buildCatalog(region: string, env: Env) {
+    let configs = await fetchHomepageCollections(region, env);
+    if (configs.length === 0) {
+        console.warn(`Falling back to static catalog configs for region: ${region}`);
+        configs = region === 'IN' ? CATALOG_IN : CATALOG_GLOBAL;
+    }
+    const rows = [];
+
+    for (const config of configs) {
+        let items = [];
+        try {
+            if (config.source === 'watchmode') {
+                items = await fetchWatchmodeRow(config, env);
+            } else if (config.source === 'flixpatrol') {
+                items = await fetchFlixpatrolRow(config, region, env);
+            } else {
+                items = await fetchTmdbRow(config, env);
+            }
+            rows.push({
+                id: config.id,
+                title: config.title,
+                type: config.type,
+                isLarge: config.isLarge || false,
+                items: items
+            });
+        } catch (e: any) {
+            console.error(`Error building row ${config.title}:`, e.message || e);
+            rows.push({
+                id: config.id,
+                title: config.title,
+                type: config.type,
+                isLarge: config.isLarge || false,
+                items: []
+            });
+        }
+    }
+    return { rows, builtAt: new Date().toISOString() };
+}
+
+async function fetchWatchmodeRow(config: CatalogRowConfig, env: Env) {
+    const p = config.watchmodeParams!;
+    const url = `https://api.watchmode.com/v1/list-titles/?apiKey=${env.WATCHMODE_API_KEY}&region=${p.region}&types=${p.types}&sort_by=${p.sort_by || 'relevance_desc'}&limit=${p.limit || 20}${p.source_ids ? `&source_ids=${p.source_ids}` : ''}${p.genres ? `&genres=${p.genres}` : ''}`;
+
+    const res = await fetch(url);
+    if (!res.ok) {
+        console.error(`Watchmode API returned status ${res.status} for row ${config.title}`);
+        return [];
+    }
+    const data: any = await res.json();
+    const titles = data.titles || [];
+
+    // Hydrate each title with TMDB poster data
+    const hydrated = await Promise.all(
+        titles.slice(0, 20).map(async (t: any) => {
+            if (!t.tmdb_id) return null;
+            const type = t.tmdb_type === 'movie' ? 'movie' : 'tv';
+            const details = await fetchTMDB(`/${type}/${t.tmdb_id}`, new URLSearchParams(), env);
+            if (!details || details.status_message) return null;
+            return {
+                id: details.id,
+                title: details.title || details.name,
+                name: details.name || details.title,
+                posterPath: details.poster_path,
+                backdropPath: details.backdrop_path,
+                voteAverage: details.vote_average,
+                type: type,
+                overview: details.overview,
+                releaseDate: details.release_date || details.first_air_date,
+                genres: (details.genres || []).map((g: any) => ({ id: g.id, name: g.name }))
+            };
+        })
+    );
+    return hydrated.filter(Boolean);
+}
+
+async function fetchTmdbRow(config: CatalogRowConfig, env: Env) {
+    const params = new URLSearchParams(config.tmdbParams || {});
+    const data = await fetchTMDB(config.tmdbEndpoint!, params, env);
+    if (!data || !data.results) return [];
+    return mapResults(data.results, 24);
 }
 
 // --- HELPER FUNCTIONS ---
