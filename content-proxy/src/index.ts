@@ -72,46 +72,52 @@ const CATALOG_IN: CatalogRowConfig[] = [
     {
         id: 'trending_india',
         title: 'Trending in India',
-        source: 'tmdb',
+        source: 'watchmode',
         type: 'all',
         isLarge: true,
-        tmdbEndpoint: '/trending/all/day',
-        tmdbParams: { language: 'en-US' }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'binge_tv_india',
+        title: 'Binge-Worthy TV Shows',
+        source: 'watchmode',
+        type: 'tv',
+        watchmodeParams: { region: 'IN', types: 'tv_series', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'netflix_india',
         title: 'Trending on Netflix India',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
     },
     {
         id: 'prime_india',
         title: 'Trending on Prime Video India',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'popularity_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
     },
     {
         id: 'hotstar_india',
         title: 'Trending on Disney+ Hotstar',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'popularity_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
     },
     {
         id: 'jiocinema_india',
         title: 'Trending on JioCinema',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'popularity_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'relevance_desc', limit: 20 }
     },
     {
         id: 'apple_india',
         title: 'Apple TV+ Originals',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'popularity_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
     },
     {
         id: 'popular_netflix_india',
@@ -128,100 +134,11 @@ const CATALOG_IN: CatalogRowConfig[] = [
         watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'popularity_desc', limit: 20 }
     },
     {
-        id: 'bollywood_blockbusters',
-        title: 'Bollywood Blockbusters',
-        source: 'tmdb',
+        id: 'popular_movies_india',
+        title: 'Blockbuster Movies',
+        source: 'watchmode',
         type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_original_language: 'hi', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'telugu_mass',
-        title: 'Telugu Mass Cinema',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_original_language: 'te', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'tamil_hits',
-        title: 'Tamil Hits',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_original_language: 'ta', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'malayalam_masterpieces',
-        title: 'Malayalam Masterpieces',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_original_language: 'ml', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'indian_web_series',
-        title: 'Indian Web Series',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_origin_country: 'IN', with_genres: '18,80', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'top_rated_indian',
-        title: 'Top Rated Indian Cinema',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_origin_country: 'IN', 'vote_average.gte': '7.5', 'vote_count.gte': '100', sort_by: 'vote_average.desc' }
-    },
-    {
-        id: 'family_movie_night',
-        title: 'Family Movie Night',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '10751', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'thrillers_india',
-        title: 'Edge-of-Seat Thrillers',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '53', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'scifi_india',
-        title: 'Sci-Fi & Fantasy',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '878,14', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'kdrama_wave',
-        title: 'K-Drama Wave',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_original_language: 'ko', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'anime_world',
-        title: 'Anime World',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_genres: '16', with_original_language: 'ja', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'comedies_india',
-        title: 'Laugh Out Loud Comedies',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '35', sort_by: 'popularity.desc' }
+        watchmodeParams: { region: 'IN', types: 'movie', sort_by: 'popularity_desc', limit: 20 }
     }
 ];
 
@@ -229,11 +146,17 @@ const CATALOG_GLOBAL: CatalogRowConfig[] = [
     {
         id: 'trending_global',
         title: 'Trending Now',
-        source: 'tmdb',
+        source: 'watchmode',
         type: 'all',
         isLarge: true,
-        tmdbEndpoint: '/trending/all/day',
-        tmdbParams: {}
+        watchmodeParams: { region: 'US', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
+    },
+    {
+        id: 'binge_tv_global',
+        title: 'Binge-Worthy TV Shows',
+        source: 'watchmode',
+        type: 'tv',
+        watchmodeParams: { region: 'US', types: 'tv_series', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'trending_netflix_global',
@@ -285,100 +208,11 @@ const CATALOG_GLOBAL: CatalogRowConfig[] = [
         watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '387', sort_by: 'popularity_desc', limit: 20 }
     },
     {
-        id: 'blockbuster_movies',
+        id: 'blockbuster_movies_global',
         title: 'Blockbuster Movies',
-        source: 'tmdb',
+        source: 'watchmode',
         type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { sort_by: 'revenue.desc', 'vote_count.gte': '1000' }
-    },
-    {
-        id: 'action_movies',
-        title: 'High Octane Action',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '28,12', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'scifi_global',
-        title: 'Sci-Fi & Fantasy',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '878,14', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'award_dramas',
-        title: 'Award-Winning Dramas',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '18', 'vote_average.gte': '7.5', 'vote_count.gte': '1000', sort_by: 'vote_average.desc' }
-    },
-    {
-        id: 'horror_movies',
-        title: 'Late Night Horror',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '27', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'comedies_global',
-        title: 'Laugh Out Loud Comedies',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '35', sort_by: 'popularity.desc', 'vote_count.gte': '200' }
-    },
-    {
-        id: 'binge_tv',
-        title: 'Binge-Worthy TV Shows',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { sort_by: 'popularity.desc', 'vote_count.gte': '500' }
-    },
-    {
-        id: 'crime_mystery_tv',
-        title: 'Gripping Crime & Mystery',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_genres: '80,9648', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'kdrama_global',
-        title: 'K-Drama Wave',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_original_language: 'ko', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'anime_global',
-        title: 'Anime World',
-        source: 'tmdb',
-        type: 'tv',
-        tmdbEndpoint: '/discover/tv',
-        tmdbParams: { with_genres: '16', with_original_language: 'ja', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'family_global',
-        title: 'Family Movie Night',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_genres: '10751', sort_by: 'popularity.desc' }
-    },
-    {
-        id: 'bollywood_global',
-        title: 'Bollywood Hits',
-        source: 'tmdb',
-        type: 'movie',
-        tmdbEndpoint: '/discover/movie',
-        tmdbParams: { with_original_language: 'hi', sort_by: 'popularity.desc' }
+        watchmodeParams: { region: 'US', types: 'movie', sort_by: 'popularity_desc', limit: 20 }
     }
 ];
 
