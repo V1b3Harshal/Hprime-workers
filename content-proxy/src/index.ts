@@ -76,24 +76,24 @@ const CATALOG_IN: CatalogRowConfig[] = [
     {
         id: 'trending_india',
         title: 'Trending in India',
-        source: 'watchmode',
+        source: 'flixpatrol',
         type: 'all',
         isLarge: true,
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
+        flixpatrolParams: { platform: 'all', media_type: 'all' }
     },
     {
         id: 'netflix_india',
         title: 'Trending on Netflix India',
-        source: 'watchmode',
+        source: 'flixpatrol',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
+        flixpatrolParams: { platform: 'netflix', media_type: 'all' }
     },
     {
         id: 'prime_india',
         title: 'Trending on Prime Video India',
-        source: 'watchmode',
+        source: 'flixpatrol',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
+        flixpatrolParams: { platform: 'amazon prime', media_type: 'all' }
     },
     {
         id: 'hotstar_india',
@@ -854,6 +854,13 @@ async function handleCatalog(params: URLSearchParams, env: Env) {
     }
     // Fallback: build live (only happens if KV is empty)
     const catalog = await buildCatalog(region, env);
+    try {
+        await env.CACHE.put(key, JSON.stringify(catalog), {
+            expirationTtl: 259200 // 3 days
+        });
+    } catch (e) {
+        console.error('Failed to cache built catalog in KV:', e);
+    }
     return jsonResponse(catalog, false);
 }
 
@@ -930,11 +937,14 @@ async function fetchFlixpatrolRow(config: CatalogRowConfig, region: string, env:
     }
 
     const p = config.flixpatrolParams || {};
-    const platform = p.platform || 'netflix';
+    const platform = p.platform || 'all';
     const mediaType = p.media_type || 'all';
 
     // Construct PostgREST query url
-    let url = `${env.SUPABASE_URL}/rest/v1/daily_streaming_charts?select=tmdb_id,media_type,title&region=eq.${region}&platform=ilike.%25${platform}%25&order=rank.asc`;
+    let url = `${env.SUPABASE_URL}/rest/v1/daily_streaming_charts?select=tmdb_id,media_type,title&region=eq.${region}&order=rank.asc`;
+    if (platform && platform !== 'all' && platform !== 'overall') {
+        url += `&platform=ilike.%25${platform}%25`;
+    }
     if (mediaType === 'movie' || mediaType === 'tv') {
         url += `&media_type=eq.${mediaType}`;
     }
