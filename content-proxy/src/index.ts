@@ -27,7 +27,7 @@ const CORS_HEADERS = {
 // Cache TTLs (Seconds)
 const TTL = {
     DETAILS: 86400, // 24 Hours
-    TRENDING: 3600, // 1 Hour
+    TRENDING: 1800, // 30 Minutes
     DISCOVER: 14400, // 4 Hours
     BATCH: 7200,    // 2 Hours
     TRAKT_RECOMMENDATIONS: 86400, // 24 Hours
@@ -53,7 +53,7 @@ const RATE_LIMITS = {
 export interface CatalogRowConfig {
     id: string;
     title: string;
-    source: 'tmdb' | 'watchmode' | 'flixpatrol';
+    source: 'tmdb' | 'watchmode';
     type: 'movie' | 'tv' | 'all';
     isLarge?: boolean;
     tmdbEndpoint?: string;
@@ -66,55 +66,52 @@ export interface CatalogRowConfig {
         sort_by?: string;
         limit?: number;
     };
-    flixpatrolParams?: {
-        platform?: string;
-        media_type?: string;
-    };
 }
 
 const CATALOG_IN: CatalogRowConfig[] = [
     {
         id: 'trending_india',
         title: 'Trending in India',
-        source: 'flixpatrol',
+        source: 'tmdb',
         type: 'all',
         isLarge: true,
-        flixpatrolParams: { platform: 'all', media_type: 'all' }
+        tmdbEndpoint: '/trending/all/day',
+        tmdbParams: { language: 'en-US' }
     },
     {
         id: 'netflix_india',
         title: 'Trending on Netflix India',
-        source: 'flixpatrol',
+        source: 'watchmode',
         type: 'all',
-        flixpatrolParams: { platform: 'netflix', media_type: 'all' }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'prime_india',
         title: 'Trending on Prime Video India',
-        source: 'flixpatrol',
+        source: 'watchmode',
         type: 'all',
-        flixpatrolParams: { platform: 'amazon prime', media_type: 'all' }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'hotstar_india',
         title: 'Trending on Disney+ Hotstar',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'jiocinema_india',
         title: 'Trending on JioCinema',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'relevance_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'apple_india',
         title: 'Apple TV+ Originals',
         source: 'watchmode',
         type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
+        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'popularity_desc', limit: 20 }
     },
     {
         id: 'popular_netflix_india',
@@ -915,11 +912,6 @@ async function fetchHomepageCollections(region: string, env: Env): Promise<Catal
                     sort_by: row.params?.sort_by || 'relevance_desc',
                     limit: row.params?.limit ? Number(row.params.limit) : 20
                 };
-            } else if (row.source === 'flixpatrol') {
-                config.flixpatrolParams = {
-                    platform: row.params?.platform,
-                    media_type: row.params?.media_type || row.content_type || 'all'
-                };
             }
             
             return config;
@@ -930,90 +922,7 @@ async function fetchHomepageCollections(region: string, env: Env): Promise<Catal
     }
 }
 
-async function fetchFlixpatrolRow(config: CatalogRowConfig, region: string, env: Env) {
-    if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
-        console.warn('Supabase credentials missing, cannot fetch FlixPatrol row');
-        return [];
-    }
 
-    const p = config.flixpatrolParams || {};
-    const platform = p.platform || 'all';
-    const mediaType = p.media_type || 'all';
-
-    // Construct PostgREST query url
-    let url = `${env.SUPABASE_URL}/rest/v1/daily_streaming_charts?select=tmdb_id,media_type,title&region=eq.${region}&order=rank.asc`;
-    if (platform && platform !== 'all' && platform !== 'overall') {
-        url += `&platform=ilike.%25${platform}%25`;
-    }
-    if (mediaType === 'movie' || mediaType === 'tv') {
-        url += `&media_type=eq.${mediaType}`;
-    }
-
-    const headers: Record<string, string> = {
-        'apikey': env.SUPABASE_ANON_KEY,
-        'Authorization': `Bearer ${env.SUPABASE_ANON_KEY}`,
-    };
-
-    const res = await fetch(url, { headers });
-    if (!res.ok) {
-        console.error(`Supabase returned status ${res.status} for FlixPatrol row ${config.title}`);
-        return [];
-    }
-    const data: any = await res.json();
-    const items = data || [];
-
-    // Hydrate each title with TMDB data
-    const hydrated = await Promise.all(
-        items.slice(0, 20).map(async (item: any) => {
-            let tmdbId = item.tmdb_id;
-            const type = item.media_type === 'movie' ? 'movie' : 'tv';
-
-            if (!tmdbId && item.title) {
-                // Fallback: Perform a real-time TMDB search for the title
-                console.log(`[Worker] Falling back to real-time TMDB search for title: "${item.title}" (${type})`);
-                const searchParams = new URLSearchParams();
-                searchParams.set('query', item.title);
-                const searchEndpoint = type === 'movie' ? '/search/movie' : '/search/tv';
-                try {
-                    const searchResult = await fetchTMDB(searchEndpoint, searchParams, env);
-                    if (searchResult && searchResult.results && searchResult.results.length > 0) {
-                        // Match the title using simple case-insensitive matching
-                        const cleanTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
-                        const matched = searchResult.results.find((candidate: any) => {
-                            const candTitle = (candidate.title || candidate.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                            const candOrigTitle = (candidate.original_title || candidate.original_name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                            return candTitle === cleanTitle || candOrigTitle === cleanTitle;
-                        }) || searchResult.results[0]; // fallback to first result if no exact match
-
-                        if (matched) {
-                            tmdbId = matched.id;
-                            console.log(`[Worker] Resolved "${item.title}" to TMDB ID ${tmdbId} during runtime hydration`);
-                        }
-                    }
-                } catch (e: any) {
-                    console.error(`[Worker] Runtime search fallback failed for "${item.title}":`, e.message || e);
-                }
-            }
-
-            if (!tmdbId) return null;
-            const details = await fetchTMDB(`/${type}/${tmdbId}`, new URLSearchParams(), env);
-            if (!details || details.status_message) return null;
-            return {
-                id: details.id,
-                title: details.title || details.name,
-                name: details.name || details.title,
-                posterPath: details.poster_path,
-                backdropPath: details.backdrop_path,
-                voteAverage: details.vote_average,
-                type: type,
-                overview: details.overview,
-                releaseDate: details.release_date || details.first_air_date,
-                genres: (details.genres || []).map((g: any) => ({ id: g.id, name: g.name }))
-            };
-        })
-    );
-    return hydrated.filter(Boolean);
-}
 
 async function buildCatalog(region: string, env: Env) {
     let configs = await fetchHomepageCollections(region, env);
@@ -1028,8 +937,6 @@ async function buildCatalog(region: string, env: Env) {
         try {
             if (config.source === 'watchmode') {
                 items = await fetchWatchmodeRow(config, env);
-            } else if (config.source === 'flixpatrol') {
-                items = await fetchFlixpatrolRow(config, region, env);
             } else {
                 items = await fetchTmdbRow(config, env);
             }
