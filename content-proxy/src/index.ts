@@ -965,9 +965,38 @@ async function fetchFlixpatrolRow(config: CatalogRowConfig, region: string, env:
     // Hydrate each title with TMDB data
     const hydrated = await Promise.all(
         items.slice(0, 20).map(async (item: any) => {
-            if (!item.tmdb_id) return null;
+            let tmdbId = item.tmdb_id;
             const type = item.media_type === 'movie' ? 'movie' : 'tv';
-            const details = await fetchTMDB(`/${type}/${item.tmdb_id}`, new URLSearchParams(), env);
+
+            if (!tmdbId && item.title) {
+                // Fallback: Perform a real-time TMDB search for the title
+                console.log(`[Worker] Falling back to real-time TMDB search for title: "${item.title}" (${type})`);
+                const searchParams = new URLSearchParams();
+                searchParams.set('query', item.title);
+                const searchEndpoint = type === 'movie' ? '/search/movie' : '/search/tv';
+                try {
+                    const searchResult = await fetchTMDB(searchEndpoint, searchParams, env);
+                    if (searchResult && searchResult.results && searchResult.results.length > 0) {
+                        // Match the title using simple case-insensitive matching
+                        const cleanTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+                        const matched = searchResult.results.find((candidate: any) => {
+                            const candTitle = (candidate.title || candidate.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                            const candOrigTitle = (candidate.original_title || candidate.original_name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                            return candTitle === cleanTitle || candOrigTitle === cleanTitle;
+                        }) || searchResult.results[0]; // fallback to first result if no exact match
+
+                        if (matched) {
+                            tmdbId = matched.id;
+                            console.log(`[Worker] Resolved "${item.title}" to TMDB ID ${tmdbId} during runtime hydration`);
+                        }
+                    }
+                } catch (e: any) {
+                    console.error(`[Worker] Runtime search fallback failed for "${item.title}":`, e.message || e);
+                }
+            }
+
+            if (!tmdbId) return null;
+            const details = await fetchTMDB(`/${type}/${tmdbId}`, new URLSearchParams(), env);
             if (!details || details.status_message) return null;
             return {
                 id: details.id,
