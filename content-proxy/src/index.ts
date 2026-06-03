@@ -764,34 +764,36 @@ async function buildCatalog(region: string, env: Env) {
         console.warn(`Falling back to static catalog configs for region: ${region}`);
         configs = region === 'IN' ? CATALOG_IN : CATALOG_GLOBAL;
     }
-    const rows = [];
 
-    for (const config of configs) {
-        let items = [];
-        try {
-            if (config.source === 'watchmode') {
-                items = await fetchWatchmodeRow(config, env);
-            } else {
-                items = await fetchTmdbRow(config, env);
+    const rows = await Promise.all(
+        configs.map(async (config) => {
+            let items = [];
+            try {
+                if (config.source === 'watchmode') {
+                    items = await fetchWatchmodeRow(config, env);
+                } else {
+                    items = await fetchTmdbRow(config, env);
+                }
+                return {
+                    id: config.id,
+                    title: config.title,
+                    type: config.type,
+                    isLarge: config.isLarge || false,
+                    items: items
+                };
+            } catch (e: any) {
+                console.error(`Error building row ${config.title}:`, e.message || e);
+                return {
+                    id: config.id,
+                    title: config.title,
+                    type: config.type,
+                    isLarge: config.isLarge || false,
+                    items: []
+                };
             }
-            rows.push({
-                id: config.id,
-                title: config.title,
-                type: config.type,
-                isLarge: config.isLarge || false,
-                items: items
-            });
-        } catch (e: any) {
-            console.error(`Error building row ${config.title}:`, e.message || e);
-            rows.push({
-                id: config.id,
-                title: config.title,
-                type: config.type,
-                isLarge: config.isLarge || false,
-                items: []
-            });
-        }
-    }
+        })
+    );
+
     return { rows, builtAt: new Date().toISOString() };
 }
 
