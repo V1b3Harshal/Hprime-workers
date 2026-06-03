@@ -68,154 +68,6 @@ export interface CatalogRowConfig {
     };
 }
 
-const CATALOG_IN: CatalogRowConfig[] = [
-    {
-        id: 'trending_india',
-        title: 'Trending in India',
-        source: 'watchmode',
-        type: 'all',
-        isLarge: true,
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'binge_tv_india',
-        title: 'Binge-Worthy TV Shows',
-        source: 'watchmode',
-        type: 'tv',
-        watchmodeParams: { region: 'IN', types: 'tv_series', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'netflix_india',
-        title: 'Trending on Netflix India',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'prime_india',
-        title: 'Trending on Prime Video India',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'hotstar_india',
-        title: 'Trending on Disney+ Hotstar',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'jiocinema_india',
-        title: 'Trending on JioCinema',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '532', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'apple_india',
-        title: 'Apple TV+ Originals',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'popular_netflix_india',
-        title: 'Popular on Netflix India',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'popular_prime_india',
-        title: 'Popular on Prime Video India',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'IN', types: 'movie,tv_series', source_ids: '26', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'popular_movies_india',
-        title: 'Blockbuster Movies',
-        source: 'watchmode',
-        type: 'movie',
-        watchmodeParams: { region: 'IN', types: 'movie', sort_by: 'popularity_desc', limit: 20 }
-    }
-];
-
-const CATALOG_GLOBAL: CatalogRowConfig[] = [
-    {
-        id: 'trending_global',
-        title: 'Trending Now',
-        source: 'watchmode',
-        type: 'all',
-        isLarge: true,
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'binge_tv_global',
-        title: 'Binge-Worthy TV Shows',
-        source: 'watchmode',
-        type: 'tv',
-        watchmodeParams: { region: 'US', types: 'tv_series', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'trending_netflix_global',
-        title: 'Trending on Netflix',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '203', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'trending_prime_global',
-        title: 'Trending on Prime Video',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '26', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'trending_disney_global',
-        title: 'Trending on Disney+',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '337', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'trending_hbo_global',
-        title: 'Trending on HBO Max',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '387', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'apple_global',
-        title: 'Apple TV+ Originals',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '371', sort_by: 'relevance_desc', limit: 20 }
-    },
-    {
-        id: 'popular_netflix_global',
-        title: 'Popular on Netflix',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '203', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'popular_hbo_global',
-        title: 'Popular on HBO Max',
-        source: 'watchmode',
-        type: 'all',
-        watchmodeParams: { region: 'US', types: 'movie,tv_series', source_ids: '387', sort_by: 'popularity_desc', limit: 20 }
-    },
-    {
-        id: 'blockbuster_movies_global',
-        title: 'Blockbuster Movies',
-        source: 'watchmode',
-        type: 'movie',
-        watchmodeParams: { region: 'US', types: 'movie', sort_by: 'popularity_desc', limit: 20 }
-    }
-];
-
 export default {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
         if (request.method === 'OPTIONS') return new Response(null, { headers: CORS_HEADERS });
@@ -759,10 +611,10 @@ async function fetchHomepageCollections(region: string, env: Env): Promise<Catal
 
 
 async function buildCatalog(region: string, env: Env) {
-    let configs = await fetchHomepageCollections(region, env);
+    const configs = await fetchHomepageCollections(region, env);
     if (configs.length === 0) {
-        console.warn(`Falling back to static catalog configs for region: ${region}`);
-        configs = region === 'IN' ? CATALOG_IN : CATALOG_GLOBAL;
+        console.warn(`No homepage collections found for region: ${region}`);
+        return { rows: [], builtAt: new Date().toISOString() };
     }
 
     const rows = await Promise.all(
