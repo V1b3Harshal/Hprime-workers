@@ -11,7 +11,7 @@ export interface Env {
     CACHE: KVNamespace;
 }
 
-const CACHE_VERSION = 'v4'; // Increment to bust all caches
+const CACHE_VERSION = 'v5'; // Increment to bust all caches
 
 const pendingRequests = new Map<string, Promise<any>>();
 
