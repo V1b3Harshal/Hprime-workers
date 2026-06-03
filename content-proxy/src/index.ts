@@ -686,10 +686,39 @@ async function fetchWatchmodeRow(config: CatalogRowConfig, env: Env) {
 }
 
 async function fetchTmdbRow(config: CatalogRowConfig, env: Env) {
-    const params = new URLSearchParams(config.tmdbParams || {});
-    const data = await fetchTMDB(config.tmdbEndpoint!, params, env);
-    if (!data || !data.results) return [];
-    return mapResults(data.results, 24);
+    const params1 = new URLSearchParams(config.tmdbParams || {});
+    const params2 = new URLSearchParams(config.tmdbParams || {});
+    
+    // Globally block erotic/adult keywords on discover queries
+    if (config.tmdbEndpoint?.includes('/discover/')) {
+        const bannedKeywords = '9706,158546,193181,10036,207285,155477,211227,243553,236416,163013,10169';
+        const existing = params1.get('without_keywords');
+        const updated = existing ? `${existing},${bannedKeywords}` : bannedKeywords;
+        params1.set('without_keywords', updated);
+        params2.set('without_keywords', updated);
+    }
+
+    params1.set('page', '1');
+    params2.set('page', '2');
+
+    const [data1, data2] = await Promise.all([
+        fetchTMDB(config.tmdbEndpoint!, params1, env),
+        fetchTMDB(config.tmdbEndpoint!, params2, env)
+    ]);
+
+    const results = [
+        ...(data1?.results || []),
+        ...(data2?.results || [])
+    ];
+
+    if (!results.length) return [];
+    
+    // De-duplicate results just in case TMDB pagination shifts
+    const uniqueResults = results.filter((item, index, self) => 
+        index === self.findIndex((t) => t.id === item.id)
+    );
+
+    return mapResults(uniqueResults, 40);
 }
 
 // --- HELPER FUNCTIONS ---
@@ -718,7 +747,14 @@ function errorResponse(msg: string) {
 }
 
 function mapResults(results: any[], limit?: number): any[] {
-    const sliced = limit ? results.slice(0, limit) : results;
+    const GLOBAL_BLACKLIST_REGEX = /charmsukh|ullu|palang\s*tod|matka\s*king|ganteng|kavita\s*bhabhi|jalebi\s*bai|walkman|choodiwala|dunali|prabha\s*ki\s*diary|woodpecker|mastram|gandi\s*baat|khujli|rasbhari|kamasutra|erotic/i;
+    
+    const filtered = results.filter((item) => {
+        const title = item.title || item.name || "";
+        return !GLOBAL_BLACKLIST_REGEX.test(title);
+    });
+
+    const sliced = limit ? filtered.slice(0, limit) : filtered;
     return sliced.map((item: any) => ({
         id: item.id,
         title: item.title || item.name,
