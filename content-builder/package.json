@@ -1,0 +1,15 @@
+{
+  "name": "content-builder",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260604.1",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.97.0"
+  }
+}

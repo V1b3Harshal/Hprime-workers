@@ -71,7 +71,7 @@ export interface CatalogRowConfig {
 export default {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
         if (request.method === 'OPTIONS') return new Response(null, { headers: CORS_HEADERS });
-        if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method Not Allowed', { status: 405, headers: CORS_HEADERS });
+        if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: CORS_HEADERS });
 
         const url = new URL(request.url);
         const path = url.pathname;
@@ -137,6 +137,15 @@ export default {
         // /discover/movie or /discover/tv
         if (path.startsWith('/discover/')) {
             return handleGeneric(request, path, searchParams, env, ctx, TTL.DISCOVER);
+        }
+
+        // /internal/build-row
+        if (path === '/internal/build-row' && isBypassed) {
+            const body: any = await request.json();
+            const { config, tmdbKey } = body;
+            const customEnv = { ...env, TMDB_API_KEY: tmdbKey || env.TMDB_API_KEY };
+            const items = await fetchTmdbRow(config, customEnv);
+            return new Response(JSON.stringify({ items }), { headers: { 'Content-Type': 'application/json' } });
         }
 
         // /batch
@@ -686,30 +695,32 @@ async function fetchWatchmodeRow(config: CatalogRowConfig, env: Env) {
 }
 
 async function fetchTmdbRow(config: CatalogRowConfig, env: Env) {
-    const params1 = new URLSearchParams(config.tmdbParams || {});
-    const params2 = new URLSearchParams(config.tmdbParams || {});
-    
-    // Globally block erotic/adult keywords on discover queries
-    if (config.tmdbEndpoint?.includes('/discover/')) {
-        const bannedKeywords = '9706,158546,193181,10036,207285,155477,211227,243553,236416,163013,10169';
-        const existing = params1.get('without_keywords');
-        const updated = existing ? `${existing},${bannedKeywords}` : bannedKeywords;
-        params1.set('without_keywords', updated);
-        params2.set('without_keywords', updated);
+    const pagesToFetch = 5;
+    const promises = [];
+
+    for (let i = 1; i <= pagesToFetch; i++) {
+        const params = new URLSearchParams(config.tmdbParams || {});
+        
+        // Globally block erotic/adult keywords on discover queries
+        if (config.tmdbEndpoint?.includes('/discover/')) {
+            const bannedKeywords = '9706,158546,193181,10036,207285,155477,211227,243553,236416,163013,10169';
+            const existing = params.get('without_keywords');
+            const updated = existing ? `${existing},${bannedKeywords}` : bannedKeywords;
+            params.set('without_keywords', updated);
+        }
+        
+        params.set('page', i.toString());
+        promises.push(fetchTMDB(config.tmdbEndpoint!, params, env));
     }
 
-    params1.set('page', '1');
-    params2.set('page', '2');
+    const dataArray = await Promise.all(promises);
 
-    const [data1, data2] = await Promise.all([
-        fetchTMDB(config.tmdbEndpoint!, params1, env),
-        fetchTMDB(config.tmdbEndpoint!, params2, env)
-    ]);
-
-    const results = [
-        ...(data1?.results || []),
-        ...(data2?.results || [])
-    ];
+    let results: any[] = [];
+    for (const data of dataArray) {
+        if (data && data.results) {
+            results = results.concat(data.results);
+        }
+    }
 
     if (!results.length) return [];
     
@@ -718,7 +729,7 @@ async function fetchTmdbRow(config: CatalogRowConfig, env: Env) {
         index === self.findIndex((t) => t.id === item.id)
     );
 
-    return mapResults(uniqueResults, 40);
+    return mapResults(uniqueResults, 100);
 }
 
 // --- HELPER FUNCTIONS ---
