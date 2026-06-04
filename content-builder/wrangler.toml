@@ -12,3 +12,4 @@ id = "4dc9847212da458aa7f750427c8a1c36"
 [[services]]
 binding = "PROXY_WORKER"
 service = "content-proxy"
+workers_dev = false
