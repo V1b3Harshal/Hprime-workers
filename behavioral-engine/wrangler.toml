@@ -1,0 +1,22 @@
+name = "behavioral-engine"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+
+[observability]
+enabled = true
+
+# Secrets (set via `wrangler secret put`):
+# SUPABASE_SERVICE_KEY
+# OPENROUTER_API_KEY  
+# TAVILY_API_KEY
+# EXA_API_KEY
+# WEBHOOK_SECRET
+# FIRECRAWL_API_KEY
+# POSTHOG_PERSONAL_API_KEY (Needed for Global AI Analytics)
+
+[vars]
+SUPABASE_URL = "https://avjztlppbdvwtohcskmz.supabase.co"
+POSTHOG_PROJECT_ID = "459502"
+
+[triggers]
+crons = ["0 2 * * *"]
