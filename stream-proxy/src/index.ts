@@ -128,7 +128,74 @@ export default {
         // Force vidnest target, completely ignore any stale vidcore cookies
         if (provider === 'vidcore') provider = 'vidnest';
 
-        const targetBase = 'https://vidnest.fun';
+        const targetBase = provider === 'vidsrc' ? 'https://vidsrc-embed.ru' 
+                         : provider === 'vidrock' ? 'https://vidrock.ru' 
+                         : provider === '111movies' ? 'https://111movies.net'
+                         : 'https://vidnest.fun';
+
+        // Translate /proxy requests from mobile client to standard paths for direct providers
+        if (!targetUrl && url.pathname === '/proxy') {
+            const type = url.searchParams.get('type');
+            const id = url.searchParams.get('id');
+            if (provider === 'vidsrc') {
+                if (type === 'movie') {
+                    targetUrl = `https://vidsrc-embed.ru/embed/movie/${id}`;
+                } else if (type === 'tv') {
+                    const season = url.searchParams.get('season');
+                    const episode = url.searchParams.get('episode');
+                    targetUrl = `https://vidsrc-embed.ru/embed/tv/${id}/${season}-${episode}`;
+                }
+                
+                const ds_lang = url.searchParams.get('ds_lang');
+                const sub_url = url.searchParams.get('sub_url');
+                const autoplay = url.searchParams.get('autoplay') ?? '1';
+                const autonext = url.searchParams.get('autonext');
+                
+                const queryParams = new URLSearchParams();
+                if (ds_lang) queryParams.set('ds_lang', ds_lang);
+                if (sub_url) queryParams.set('sub_url', sub_url);
+                if (autoplay) queryParams.set('autoplay', autoplay);
+                if (autonext) queryParams.set('autonext', autonext);
+                
+                const qs = queryParams.toString();
+                if (qs) targetUrl += `?${qs}`;
+            } else if (provider === 'vidrock') {
+                if (type === 'movie') {
+                    targetUrl = `https://vidrock.ru/movie/${id}`;
+                } else if (type === 'tv') {
+                    const season = url.searchParams.get('season');
+                    const episode = url.searchParams.get('episode');
+                    targetUrl = `https://vidrock.ru/tv/${id}/${season}/${episode}`;
+                }
+                
+                const autoplay = url.searchParams.get('autoplay') ?? 'true';
+                const autonext = url.searchParams.get('autonext') ?? 'true';
+                const theme = url.searchParams.get('theme') ?? 'e50914';
+                const download = url.searchParams.get('download') ?? 'true';
+                const nextbutton = url.searchParams.get('nextbutton') ?? 'true';
+                const episodeselector = url.searchParams.get('episodeselector') ?? 'true';
+                const lang = url.searchParams.get('lang');
+                
+                const queryParams = new URLSearchParams();
+                queryParams.set('autoplay', autoplay);
+                queryParams.set('autonext', autonext);
+                queryParams.set('theme', theme);
+                queryParams.set('download', download);
+                queryParams.set('nextbutton', nextbutton);
+                queryParams.set('episodeselector', episodeselector);
+                if (lang) queryParams.set('lang', lang);
+                
+                targetUrl += `?${queryParams.toString()}`;
+            } else if (provider === '111movies') {
+                if (type === 'movie') {
+                    targetUrl = `https://111movies.net/movie/${id}`;
+                } else if (type === 'tv') {
+                    const season = url.searchParams.get('season');
+                    const episode = url.searchParams.get('episode');
+                    targetUrl = `https://111movies.net/tv/${id}/${season}/${episode}`;
+                }
+            }
+        }
 
         // FALLBACK: If "url" param is missing, assume it's a relative asset
         if (!targetUrl) {
