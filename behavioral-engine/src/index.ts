@@ -18,6 +18,8 @@ export interface Env {
   FIRECRAWL_API_KEY: string;
   POSTHOG_PERSONAL_API_KEY?: string;
   POSTHOG_PROJECT_ID?: string;
+  POSTHOG_INGEST_KEY?: string;
+  POSTHOG_URL?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -56,17 +58,10 @@ async function supabaseRpc(env: Env, path: string, body: unknown) {
 async function fetchPostHogTrends(env: Env): Promise<any[]> {
   const apiKey = env.POSTHOG_PERSONAL_API_KEY;
   const projectId = env.POSTHOG_PROJECT_ID;
-  
-  const generateMockData = () => [
-    { event: "Started Playback", count: Math.floor(Math.random() * 500) + 1000 },
-    { event: "Finished Playback", count: Math.floor(Math.random() * 400) + 800 },
-    { event: "Signed Up", count: Math.floor(Math.random() * 50) + 20 },
-    { event: "Logged In", count: Math.floor(Math.random() * 200) + 300 },
-    { event: "Performed Search", count: Math.floor(Math.random() * 300) + 500 }
-  ];
 
   if (!apiKey || !projectId || apiKey === 'your_posthog_api_key' || projectId === 'YOUR_PROJECT_ID_HERE') {
-    return generateMockData();
+    console.warn("PostHog credentials missing, returning empty trends.");
+    return [];
   }
 
   try {
@@ -86,24 +81,19 @@ async function fetchPostHogTrends(env: Env): Promise<any[]> {
     
     if (!res.ok) {
       console.error(`PostHog API Error: ${res.status} ${res.statusText}`);
-      throw new Error("Failed to fetch from PostHog");
+      return [];
     }
     
     const data = (await res.json()) as any;
     const results = data.results || [];
-    
-    if (results.length === 0) {
-      console.log("No real data found in PostHog for the last 24h, using mock data for demonstration.");
-      return generateMockData();
-    }
     
     return results.map((row: any[]) => ({
       event: row[0],
       count: row[1]
     }));
   } catch (err) {
-    console.error("Error fetching PostHog trends, falling back to mock data:", err);
-    return generateMockData();
+    console.error("Error fetching PostHog trends:", err);
+    return [];
   }
 }
 
@@ -575,7 +565,7 @@ export default {
               Authorization: `Bearer ${env.POSTHOG_PERSONAL_API_KEY}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ query: { kind: 'HogQLQuery', query: "SELECT properties.tmdb_id, count() as views FROM events WHERE event = 'Video Played' AND properties.tmdb_id IS NOT NULL AND timestamp >= now() - INTERVAL 24 HOUR GROUP BY properties.tmdb_id ORDER BY views DESC LIMIT 10" } }),
+            body: JSON.stringify({ query: { kind: 'HogQLQuery', query: "SELECT properties.tmdb_id, count() as views FROM events WHERE event = 'Started Playback' AND properties.tmdb_id IS NOT NULL AND timestamp >= now() - INTERVAL 24 HOUR GROUP BY properties.tmdb_id ORDER BY views DESC LIMIT 10" } }),
           }
         );
         if (phRes.ok) {
@@ -922,12 +912,74 @@ async function copilotExecuteTool(env: Env, tool: string, args: Record<string, a
   }
 }
 
+// --- Memory Cache for Admin Dashboard ---
+let dashboardCache: { data: any; timestamp: number } | null = null;
+const CACHE_TTL_MS = 30 * 1000; // 30 seconds
+
+const titleCache = new Map<string, string>();
+const titlePromises = new Map<string, Promise<string>>();
+
+async function fetchTitleFromProxy(tmdbId: string | number, mediaType: string): Promise<string> {
+  const type = mediaType === 'tv' ? 'tv' : 'movie';
+  const cacheKey = `${type}-${tmdbId}`;
+  if (titleCache.has(cacheKey)) {
+    return titleCache.get(cacheKey)!;
+  }
+  if (titlePromises.has(cacheKey)) {
+    return titlePromises.get(cacheKey)!;
+  }
+
+  const promise = (async () => {
+    try {
+      const res = await fetch(`https://content-proxy.v1b3-content.workers.dev/${type}/${tmdbId}?admin_key=V1B3_ADMIN_BYPASS_TOKEN_2026`);
+      if (res.ok) {
+        const json = await res.json() as any;
+        const title = json?.data?.title || json?.data?.name || json?.title || json?.name || '';
+        if (title) {
+          titleCache.set(cacheKey, title);
+          return title;
+        }
+      }
+    } catch (err) {
+      console.error(`Failed to fetch title for TMDB ID ${tmdbId}:`, err);
+    }
+    return '';
+  })();
+
+  titlePromises.set(cacheKey, promise);
+  try {
+    const title = await promise;
+    return title;
+  } finally {
+    titlePromises.delete(cacheKey);
+  }
+}
+
+async function resolveMediaTitle(tmdbId: string | number, mediaType?: string): Promise<string> {
+  if (!tmdbId) return '';
+  const type = mediaType === 'tv' ? 'tv' : 'movie';
+  let title = await fetchTitleFromProxy(tmdbId, type);
+  if (!title && !mediaType) {
+    title = await fetchTitleFromProxy(tmdbId, 'tv');
+  }
+  return title;
+}
+
+
 // --- Admin Analytics Dashboard Endpoint ---
 app.get('/admin/analytics/dashboard', async (c) => {
   const env = c.env;
   const secret = c.req.header('Authorization');
   if (secret !== `Bearer ${env.WEBHOOK_SECRET}`) {
     return c.json({ error: 'Unauthorized' }, 401);
+  }
+
+  // Check in-memory cache
+  if (dashboardCache && Date.now() - dashboardCache.timestamp < CACHE_TTL_MS) {
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    c.header('Pragma', 'no-cache');
+    c.header('Expires', '0');
+    return c.json(dashboardCache.data);
   }
 
   try {
@@ -940,48 +992,173 @@ app.get('/admin/analytics/dashboard', async (c) => {
             Authorization: `Bearer ${env.POSTHOG_PERSONAL_API_KEY}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ query: { kind: 'HogQLQuery', query } }),
+          body: JSON.stringify({ 
+            query: { kind: 'HogQLQuery', query },
+            refresh: 'force_blocking'
+          }),
         }
       );
       if (!phRes.ok) throw new Error(`PostHog Error: ${await phRes.text()}`);
       return (await phRes.json()) as any;
     };
 
-    const [liveWatchers, traffic, topContent, liveFeed, geography, devices, referrers, funnel] = await Promise.all([
+    const [liveWatchers, liveFeed, deadContent, newTopContent, worstProviders, topProviders, deadUsers, topUsers, explorers] = await Promise.all([
       // Live Watchers (last 15 mins)
-      postHogFetch("SELECT count() FROM events WHERE event = 'Video Played' AND timestamp >= now() - INTERVAL 15 MINUTE"),
-      // Traffic Overview (last 7 days by day)
-      postHogFetch("SELECT toStartOfDay(timestamp) as day, countIf(event = '$pageview') as pageviews, countIf(event = 'Video Played') as plays FROM events WHERE timestamp >= now() - INTERVAL 7 DAY GROUP BY day ORDER BY day ASC"),
-      // Top Content (last 7 days)
-      postHogFetch("SELECT properties.tmdb_id, count() as views FROM events WHERE event = 'Video Played' AND timestamp >= now() - INTERVAL 7 DAY GROUP BY properties.tmdb_id ORDER BY views DESC LIMIT 5"),
-      // Live Feed (latest 10 events, excluding noisy autocaptures)
-      postHogFetch("SELECT event, distinct_id, timestamp, properties.tmdb_id FROM events WHERE event NOT IN ('$autocapture', '$pageview', '$pageleave', '$feature_flag_called') ORDER BY timestamp DESC LIMIT 10"),
-      // Geography (Top 5 Countries)
-      postHogFetch("SELECT properties.$geoip_country_name, count() as count FROM events WHERE timestamp >= now() - INTERVAL 7 DAY AND properties.$geoip_country_name IS NOT NULL GROUP BY properties.$geoip_country_name ORDER BY count DESC LIMIT 5"),
-      // Devices / OS Split
-      postHogFetch("SELECT properties.$os, count() as count FROM events WHERE timestamp >= now() - INTERVAL 7 DAY AND properties.$os IS NOT NULL GROUP BY properties.$os ORDER BY count DESC LIMIT 5"),
-      // Top Converting Referrers (Sources that led to an $identify/Signup)
-      postHogFetch("SELECT properties.$referring_domain, count() as count FROM events WHERE event = '$identify' AND timestamp >= now() - INTERVAL 7 DAY AND properties.$referring_domain IS NOT NULL AND properties.$referring_domain != '' GROUP BY properties.$referring_domain ORDER BY count DESC LIMIT 5"),
-      // Conversion Funnel (Landing -> Modal -> Auth -> Play)
-      postHogFetch("SELECT countIf(event = '$pageview') as step1, countIf(event = 'Viewed Media Modal') as step2, countIf(event = '$identify') as step3, countIf(event = 'Video Played') as step4 FROM events WHERE timestamp >= now() - INTERVAL 7 DAY")
+      postHogFetch("SELECT count() FROM events WHERE event = 'Started Playback' AND timestamp >= now() - INTERVAL 15 MINUTE"),
+      // Live Feed (latest 50 events, excluding noisy autocaptures)
+      postHogFetch("SELECT event, distinct_id, timestamp, coalesce(toString(properties.tmdb_id), toString(properties.contentId)) as tmdb_id, person.properties.name, person.properties.username, person.properties.avatar, coalesce(properties.media_title, properties.title) as media_title, coalesce(properties.media_type, properties.contentType) as media_type, properties.platform, properties.topic, properties.port, properties.host, properties.environment, properties.query, properties.mode FROM events WHERE event NOT IN ('$autocapture', '$pageview', '$pageleave', '$feature_flag_called') ORDER BY timestamp DESC LIMIT 50"),
+      // Dead Content (High Failure Rate)
+      postHogFetch("SELECT properties.media_title as movie, countIf(event = 'Started Playback') as started_count, countIf(event = 'Playback Confirmed') as confirmed_count, round((countIf(event = 'Playback Confirmed') / countIf(event = 'Started Playback')) * 100, 2) as success_rate FROM events WHERE event IN ('Started Playback', 'Playback Confirmed') AND timestamp >= now() - INTERVAL 7 DAY GROUP BY movie HAVING countIf(event = 'Started Playback') >= 1 ORDER BY success_rate ASC LIMIT 15"),
+      // Top Content (Popularity-based, sorted by views)
+      postHogFetch("SELECT properties.media_title as movie, countIf(event = 'Started Playback') as started_count, countIf(event = 'Playback Confirmed') as confirmed_count, round((countIf(event = 'Playback Confirmed') / countIf(event = 'Started Playback')) * 100, 2) as success_rate FROM events WHERE event IN ('Started Playback', 'Playback Confirmed') AND timestamp >= now() - INTERVAL 7 DAY GROUP BY movie HAVING countIf(event = 'Started Playback') >= 1 ORDER BY confirmed_count DESC, started_count DESC LIMIT 15"),
+      // Worst Providers
+      postHogFetch("SELECT multiIf(event = 'Started Playback', properties.provider, event = 'Switched Provider', properties.new_provider, properties.provider) as provider_name, countIf(event = 'Started Playback' OR event = 'Switched Provider') as attempt_count, countIf(event = 'Playback Confirmed') as confirmed_count, round((countIf(event = 'Playback Confirmed') / nullIf(countIf(event = 'Started Playback' OR event = 'Switched Provider'), 0)) * 100, 2) as success_rate FROM events WHERE event IN ('Started Playback', 'Switched Provider', 'Playback Confirmed') AND timestamp >= now() - INTERVAL 7 DAY GROUP BY provider_name HAVING provider_name IS NOT NULL ORDER BY success_rate ASC LIMIT 5"),
+      // Top Providers
+      postHogFetch("SELECT multiIf(event = 'Started Playback', properties.provider, event = 'Switched Provider', properties.new_provider, properties.provider) as provider_name, countIf(event = 'Started Playback' OR event = 'Switched Provider') as attempt_count, countIf(event = 'Playback Confirmed') as confirmed_count, round((countIf(event = 'Playback Confirmed') / nullIf(countIf(event = 'Started Playback' OR event = 'Switched Provider'), 0)) * 100, 2) as success_rate FROM events WHERE event IN ('Started Playback', 'Switched Provider', 'Playback Confirmed') AND timestamp >= now() - INTERVAL 7 DAY GROUP BY provider_name HAVING provider_name IS NOT NULL ORDER BY success_rate DESC LIMIT 15"),
+      // Dead Users
+      postHogFetch("SELECT distinct_id as user, any(person.properties.name) as name, any(person.properties.username) as username, countIf(event = 'Started Playback') as started_count, countIf(event = 'Playback Confirmed') as confirmed_count, round((countIf(event = 'Playback Confirmed') / countIf(event = 'Started Playback')) * 100, 2) as success_rate FROM events WHERE event IN ('Started Playback', 'Playback Confirmed') AND timestamp >= now() - INTERVAL 7 DAY GROUP BY user HAVING countIf(event = 'Started Playback') > 5 ORDER BY success_rate ASC LIMIT 15"),
+      // Top Users
+      postHogFetch("SELECT distinct_id as user, any(person.properties.name) as name, any(person.properties.username) as username, countIf(event = 'Playback Confirmed') as confirmed_count FROM events WHERE event = 'Playback Confirmed' AND timestamp >= now() - INTERVAL 7 DAY GROUP BY user ORDER BY confirmed_count DESC LIMIT 5"),
+      // Explorers (limit 50 to prevent 414 URI Too Long error in Supabase fetches)
+      postHogFetch("SELECT distinct_id as user, any(person.properties.avatar) as avatar, any(person.properties.name) as name, any(person.properties.username) as username, countIf(event = '$pageview') as pageviews FROM events WHERE timestamp >= now() - INTERVAL 7 DAY AND event = '$pageview' GROUP BY user HAVING pageviews > 0 ORDER BY pageviews DESC LIMIT 50")
     ]);
 
-    // Format the response for the frontend
-    return c.json({
-      liveWatchers: liveWatchers.results?.[0]?.[0] || 0,
-      traffic: traffic.results?.map((r: any) => ({ date: r[0], pageviews: r[1], plays: r[2] })) || [],
-      topContent: topContent.results?.map((r: any) => ({ tmdb_id: r[0], views: r[1] })) || [],
-      liveFeed: liveFeed.results?.map((r: any) => ({ event: r[0], distinct_id: r[1], timestamp: r[2], tmdb_id: r[3] })) || [],
-      geography: geography.results?.map((r: any) => ({ country: r[0], count: r[1] })) || [],
-      devices: devices.results?.map((r: any) => ({ os: r[0], count: r[1] })) || [],
-      referrers: referrers.results?.map((r: any) => ({ domain: r[0], count: r[1] })) || [],
-      funnel: {
-        pageviews: funnel.results?.[0]?.[0] || 0,
-        modals: funnel.results?.[0]?.[1] || 0,
-        signups: funnel.results?.[0]?.[2] || 0,
-        plays: funnel.results?.[0]?.[3] || 0
+    // Format the response for the frontend and enrich user details
+    const userIds = new Set<string>();
+    liveFeed.results?.forEach((r: any) => { if (r[1] && r[1] !== 'anonymous') userIds.add(r[1]); });
+    deadUsers.results?.forEach((r: any) => { if (r[0] && r[0] !== 'anonymous') userIds.add(r[0]); });
+    topUsers.results?.forEach((r: any) => { if (r[0] && r[0] !== 'anonymous') userIds.add(r[0]); });
+    explorers.results?.forEach((r: any) => { if (r[0] && r[0] !== 'anonymous') userIds.add(r[0]); });
+
+    const userProfilesMap = new Map<string, { display_name?: string; username?: string; avatar?: string }>();
+    if (userIds.size > 0) {
+      try {
+        const idList = Array.from(userIds).map(id => `"${id}"`).join(',');
+        const profilesRes = await supabaseQuery(env, `user_profiles?user_id=in.(${idList})&select=user_id,display_name,username,avatar`);
+        if (profilesRes.ok) {
+          const profiles = await profilesRes.json() as any[];
+          profiles.forEach((p: any) => {
+            userProfilesMap.set(p.user_id, {
+              display_name: p.display_name,
+              username: p.username,
+              avatar: p.avatar
+            });
+          });
+        }
+      } catch (err) {
+        console.error("Failed to batch fetch user profiles for dashboard:", err);
+      }
+    }
+
+    // Pre-scan for titles logged in this batch of events (resolves custom/local movie titles without calling TMDB)
+    const localTitlesMap = new Map<string, string>();
+    (liveFeed.results || []).forEach((r: any) => {
+      const tmdbId = r[3];
+      const title = r[7];
+      if (tmdbId && title) {
+        localTitlesMap.set(String(tmdbId), title);
       }
     });
+
+    const responseData = {
+      liveWatchers: liveWatchers.results?.[0]?.[0] || 0,
+      topContent: [], // Unused in dashboard, return empty directly to save a PostHog query
+      
+      liveFeed: await Promise.all((liveFeed.results || []).map(async (r: any) => {
+        const userId = r[1];
+        const dbProfile = userProfilesMap.get(userId);
+        const tmdbId = r[3];
+        let mediaTitle = r[7] || '';
+        if (!mediaTitle && tmdbId) {
+          mediaTitle = localTitlesMap.get(String(tmdbId)) || '';
+          if (!mediaTitle) {
+            mediaTitle = await resolveMediaTitle(tmdbId, r[8]);
+          }
+        }
+
+        let details = mediaTitle;
+        if (!details) {
+          const eventName = r[0];
+          if (eventName === 'device_registered') {
+            details = `Platform: ${r[9] || 'web'} (topic: ${r[10] || 'none'})`;
+          } else if (eventName === 'server_started') {
+            details = `Port: ${r[11] || 'unknown'} (env: ${r[13] || 'production'})`;
+          } else if (eventName === 'server_listening') {
+            details = `Port: ${r[11] || 'unknown'} on ${r[12] || 'localhost'}`;
+          } else if (eventName === 'Performed Search') {
+            details = `Query: "${r[14] || ''}" (${r[15] || 'agent'} mode)`;
+          } else if (r[9]) {
+            details = `Device: ${r[9]}`;
+          }
+        }
+
+        return {
+          event: r[0],
+          distinct_id: userId,
+          timestamp: r[2],
+          tmdb_id: tmdbId,
+          media_type: r[8] || (r[0] === 'Changed Season' ? 'tv' : 'movie'),
+          person_name: dbProfile?.display_name || r[4],
+          person_username: dbProfile?.username || r[5],
+          person_avatar: dbProfile?.avatar || r[6],
+          media_title: mediaTitle,
+          details: details
+        };
+      })) || [],
+      
+      deadContent: deadContent.results?.map((r: any) => ({ movie: r[0], started: r[1], confirmed: r[2], success_rate: r[3] })) || [],
+      newTopContent: newTopContent.results?.map((r: any) => ({ movie: r[0], started: r[1], confirmed: r[2], success_rate: r[3] })) || [],
+      worstProviders: worstProviders.results?.map((r: any) => ({ provider: r[0], attempts: r[1], confirmed: r[2], success_rate: r[3] })) || [],
+      topProviders: topProviders.results?.map((r: any) => ({ provider: r[0], attempts: r[1], confirmed: r[2], success_rate: r[3] })) || [],
+      
+      deadUsers: deadUsers.results?.map((r: any) => {
+        const userId = r[0];
+        const dbProfile = userProfilesMap.get(userId);
+        return {
+          user: userId,
+          name: dbProfile?.display_name || r[1],
+          username: dbProfile?.username || r[2],
+          avatar: dbProfile?.avatar,
+          started: r[3],
+          confirmed: r[4],
+          success_rate: r[5]
+        };
+      }) || [],
+      
+      topUsers: topUsers.results?.map((r: any) => {
+        const userId = r[0];
+        const dbProfile = userProfilesMap.get(userId);
+        return {
+          user: userId,
+          name: dbProfile?.display_name || r[1],
+          username: dbProfile?.username || r[2],
+          confirmed: r[3]
+        };
+      }) || [],
+      
+      explorers: explorers.results?.map((r: any) => {
+        const userId = r[0];
+        const dbProfile = userProfilesMap.get(userId);
+        return {
+          user: userId,
+          avatar: dbProfile?.avatar || r[1],
+          name: dbProfile?.display_name || r[2],
+          username: dbProfile?.username || r[3],
+          pageviews: r[4]
+        };
+      }) || []
+    };
+
+    // Save to cache
+    dashboardCache = {
+      data: responseData,
+      timestamp: Date.now()
+    };
+
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    c.header('Pragma', 'no-cache');
+    c.header('Expires', '0');
+    return c.json(responseData);
 
   } catch (err: any) {
     console.error('Analytics Error:', err);

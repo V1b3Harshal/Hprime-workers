@@ -222,16 +222,10 @@ export default {
         await Promise.all(jobs);
         console.log('[Cron] Content prefetch complete');
 
-        // Full catalog build (runs every execution, but KV TTL = 3 days
-        // means it only actually calls APIs when KV expires)
+        // Full catalog build: Rebuild catalog every cron execution to keep it fresh and ensure users always hit cache
         for (const region of ['IN', 'GLOBAL']) {
             const kvKey = `catalog:${region}`;
             try {
-                const existing = await env.CACHE.get(kvKey);
-                if (existing) {
-                    console.log(`[Cron] Catalog ${region} still fresh, skipping`);
-                    continue; // KV entry still valid, don't rebuild
-                }
                 console.log(`[Cron] Building catalog for ${region}...`);
                 const catalog = await buildCatalog(region, env);
                 await env.CACHE.put(kvKey, JSON.stringify(catalog), {
@@ -255,7 +249,20 @@ async function handleDetails(request: Request, path: string, params: URLSearchPa
     const cachedResponse = await cache.match(cacheKey);
     if (cachedResponse) return cachedResponse;
 
-    // 2. Request Deduplication
+    // 2. Check KV Cache for faster global lookup (Free-tier friendly)
+    const kvKey = `details:${path.replace(/\//g, ':')}:${params.toString()}`;
+    try {
+        const cachedKV = await env.CACHE.get(kvKey, 'json');
+        if (cachedKV) {
+            const response = jsonResponse(cachedKV, true, TTL.DETAILS);
+            ctx.waitUntil(cache.put(cacheKey, response.clone()));
+            return response;
+        }
+    } catch (e) {
+        console.error('KV details read error:', e);
+    }
+
+    // 3. Request Deduplication
     return dedupFetch(cacheKey.url, async () => {
         // Auto-append details we need
         if (!params.has('append_to_response')) {
@@ -276,6 +283,14 @@ async function handleDetails(request: Request, path: string, params: URLSearchPa
 
         const response = jsonResponse(mappedData, false, ttl);
         ctx.waitUntil(cache.put(cacheKey, response.clone()));
+
+        // Save to KV cache to avoid calling TMDB API repeatedly
+        try {
+            ctx.waitUntil(env.CACHE.put(kvKey, JSON.stringify(mappedData), { expirationTtl: ttl }));
+        } catch (e) {
+            console.error('Failed to save details to KV:', e);
+        }
+
         return response;
     });
 }
@@ -439,6 +454,19 @@ async function handleSeason(request: Request, path: string, params: URLSearchPar
     const cachedResponse = await cache.match(cacheKey);
     if (cachedResponse) return cachedResponse;
 
+    // Check KV Cache
+    const kvKey = `season:${path.replace(/\//g, ':')}:${params.toString()}`;
+    try {
+        const cachedKV = await env.CACHE.get(kvKey, 'json');
+        if (cachedKV) {
+            const response = jsonResponse(cachedKV, true, TTL.DETAILS);
+            ctx.waitUntil(cache.put(cacheKey, response.clone()));
+            return response;
+        }
+    } catch (e) {
+        console.error('KV season read error:', e);
+    }
+
     return dedupFetch(cacheKey.url, async () => {
         const data = await fetchTMDB(path, params, env);
         if (!data) return errorResponse('Failed to fetch from TMDB');
@@ -446,6 +474,14 @@ async function handleSeason(request: Request, path: string, params: URLSearchPar
         const mapped = mapSeason(data);
         const response = jsonResponse(mapped, false, TTL.DETAILS);
         ctx.waitUntil(cache.put(cacheKey, response.clone()));
+
+        // Save to KV cache to avoid calling TMDB API repeatedly
+        try {
+            ctx.waitUntil(env.CACHE.put(kvKey, JSON.stringify(mapped), { expirationTtl: TTL.DETAILS }));
+        } catch (e) {
+            console.error('Failed to save season to KV:', e);
+        }
+
         return response;
     });
 }
