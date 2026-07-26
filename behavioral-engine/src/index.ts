@@ -195,7 +195,7 @@ app.post('/webhook/posthog', async (c) => {
 
     try {
       // 1. Fetch user profile + current tags
-      const profileRes = await supabaseQuery(env, `user_profiles?user_id=eq.${userId}&select=display_name,behavioral_tags,ai_last_analyzed_at`);
+      const profileRes = await supabaseQuery(env, `user_profiles?id=eq.${userId}&select=display_name,behavioral_tags,ai_last_analyzed_at`);
       const profiles = (await profileRes.json()) as Array<{
         display_name?: string;
         behavioral_tags?: string[];
@@ -257,7 +257,7 @@ app.post('/webhook/posthog', async (c) => {
 
       // 9. Update user tags
       if (aiResult.tags.length > 0) {
-        await supabaseQuery(env, `user_profiles?user_id=eq.${userId}`, {
+        await supabaseQuery(env, `user_profiles?id=eq.${userId}`, {
           method: 'PATCH',
           body: JSON.stringify({
             behavioral_tags: aiResult.tags,
@@ -483,7 +483,7 @@ app.post('/analyze/user/:userId', async (c) => {
   const userId = c.req.param('userId');
 
   // Fetch profile
-  const profileRes = await supabaseQuery(env, `user_profiles?user_id=eq.${userId}&select=display_name,behavioral_tags`);
+  const profileRes = await supabaseQuery(env, `user_profiles?id=eq.${userId}&select=display_name,behavioral_tags`);
   const profiles = (await profileRes.json()) as Array<{ display_name?: string; behavioral_tags?: string[] }>;
   const profile = profiles?.[0];
   if (!profile) return c.json({ error: 'User not found' }, 404);
@@ -514,7 +514,7 @@ app.post('/analyze/user/:userId', async (c) => {
 
   // Update tags
   if (aiResult.tags.length > 0) {
-    await supabaseQuery(env, `user_profiles?user_id=eq.${userId}`, {
+    await supabaseQuery(env, `user_profiles?id=eq.${userId}`, {
       method: 'PATCH',
       body: JSON.stringify({
         behavioral_tags: aiResult.tags,
@@ -600,7 +600,7 @@ export default {
     if (inactivityTriggers.length === 0) return;
 
     // Fetch users (just an example, in real app might need pagination and filtering)
-    const usersRes = await supabaseQuery(env, 'user_profiles?select=user_id,display_name,behavioral_tags,ai_last_analyzed_at,last_active_at');
+    const usersRes = await supabaseQuery(env, 'user_profiles?select=id,display_name,behavioral_tags,ai_last_analyzed_at,last_active_at');
     const users = (await usersRes.json()) as any[];
 
     for (const user of users) {
@@ -641,14 +641,14 @@ export default {
       });
 
       if (aiResult.survey && trigger.action_type === 'survey') {
-        const targetTag = `target_user_${user.user_id}`;
+        const targetTag = `target_user_${user.id}`;
         if (!aiResult.tags.includes(targetTag)) {
           aiResult.tags.push(targetTag);
         }
       }
 
       if (aiResult.tags.length > 0) {
-        await supabaseQuery(env, `user_profiles?user_id=eq.${user.user_id}`, {
+        await supabaseQuery(env, `user_profiles?id=eq.${user.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             behavioral_tags: aiResult.tags,
@@ -788,21 +788,21 @@ async function copilotExecuteTool(env: Env, tool: string, args: Record<string, a
 
       // === CONVENIENCE TOOLS (no SQL needed, fast) ===
       case 'listUsers': {
-        const res = await supabaseQuery(env, 'user_profiles?select=user_id,display_name,email,role,banned,created_at&limit=100&order=created_at.desc');
+        const res = await supabaseQuery(env, 'user_profiles?select=id,display_name,email,role,banned,created_at&limit=100&order=created_at.desc');
         return { ok: true, data: await res.json() };
       }
       case 'getUser': {
         const filter = args.email
           ? `email=eq.${encodeURIComponent(args.email)}`
           : args.userId
-            ? `user_id=eq.${args.userId}`
+            ? `id=eq.${args.userId}`
             : `display_name=ilike.*${encodeURIComponent(args.name || '')}*`;
-        const res = await supabaseQuery(env, `user_profiles?${filter}&select=user_id,display_name,email,role,banned,behavioral_tags,subscription_plan,created_at`);
+        const res = await supabaseQuery(env, `user_profiles?${filter}&select=id,display_name,email,role,banned,behavioral_tags,subscription_plan,created_at`);
         return { ok: true, data: await res.json() };
       }
       case 'getDashboardStats': {
         const [uRes, tRes] = await Promise.all([
-          supabaseQuery(env, 'user_profiles?select=user_id,role,banned'),
+          supabaseQuery(env, 'user_profiles?select=id,role,banned'),
           supabaseQuery(env, 'automated_triggers?select=id,is_active'),
         ]);
         const users = (await uRes.json()) as any[];
@@ -825,20 +825,20 @@ async function copilotExecuteTool(env: Env, tool: string, args: Record<string, a
         return { ok: true, data: { sent: true } };
       }
       case 'sendGlobalNotification': {
-        const uRes = await supabaseQuery(env, 'user_profiles?select=user_id');
-        const users = (await uRes.json()) as { user_id: string }[];
-        const inserts = users.map(u => ({ user_id: u.user_id, title: args.title, body: args.body, type: 'admin' }));
+        const uRes = await supabaseQuery(env, 'user_profiles?select=id');
+        const users = (await uRes.json()) as { id: string }[];
+        const inserts = users.map(u => ({ user_id: u.id, title: args.title, body: args.body, type: 'admin' }));
         await supabaseQuery(env, 'notifications', { method: 'POST', body: JSON.stringify(inserts) });
         return { ok: true, data: { sent: true, count: users.length } };
       }
       case 'banUser': {
-        await supabaseQuery(env, `user_profiles?user_id=eq.${args.userId}`, {
+        await supabaseQuery(env, `user_profiles?id=eq.${args.userId}`, {
           method: 'PATCH', body: JSON.stringify({ banned: true }),
         });
         return { ok: true, data: { banned: true } };
       }
       case 'unbanUser': {
-        await supabaseQuery(env, `user_profiles?user_id=eq.${args.userId}`, {
+        await supabaseQuery(env, `user_profiles?id=eq.${args.userId}`, {
           method: 'PATCH', body: JSON.stringify({ banned: false }),
         });
         return { ok: true, data: { unbanned: true } };
@@ -1034,7 +1034,7 @@ app.get('/admin/analytics/dashboard', async (c) => {
     if (userIds.size > 0) {
       try {
         const idList = Array.from(userIds).map(id => `"${id}"`).join(',');
-        const profilesRes = await supabaseQuery(env, `user_profiles?user_id=in.(${idList})&select=user_id,display_name,username,avatar`);
+        const profilesRes = await supabaseQuery(env, `user_profiles?id=in.(${idList})&select=id,display_name,username,avatar`);
         if (profilesRes.ok) {
           const profiles = await profilesRes.json() as any[];
           profiles.forEach((p: any) => {
