@@ -187,11 +187,10 @@ export default {
             rawProvider = match ? match[1] : 'p1';
         }
 
-        // Map masked provider codes (p1, p2, p3...) to internal target names
+        // Map masked provider codes (p1, p2, p4...) to internal target names
         const PROVIDER_ALIASES: Record<string, string> = {
             p1: 'peachify',
             p2: 'vidlink',
-            p3: 'vidsrcpro',
             p4: 'autoembed',
             p5: 'embedmaster',
             p6: 'vidking',
