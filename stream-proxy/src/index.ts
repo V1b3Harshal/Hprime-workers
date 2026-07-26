@@ -67,6 +67,45 @@ export default {
 
         const isBypassed = queryKey === BYPASS_KEY || hasBypassCookie;
 
+        // --- 1. BOT & SCRAPER FILTERING ---
+        const userAgent = (request.headers.get('user-agent') || '').toLowerCase();
+        const blockedScrapingAgents = [
+            'python-requests', 'python-urllib', 'curl/', 'wget/', 'httpx/',
+            'axios/', 'go-http-client', 'postmanruntime/', 'puppeteer',
+            'playwright', 'headlesschrome', 'phantomjs', 'scrapy'
+        ];
+        if (!isBypassed && blockedScrapingAgents.some(agent => userAgent.includes(agent))) {
+            return new Response(JSON.stringify({ error: 'Access denied. Automated scraping is restricted.' }), {
+                status: 403,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
+        // --- 2. STRICT ORIGIN & REFERER LOCKING ---
+        const origin = request.headers.get('origin') || '';
+        const referer = request.headers.get('referer') || '';
+        const allowedDomains = ['hprime.xyz', 'app.hprime.xyz', 'stream.hprime.xyz', 'localhost'];
+        const isAuthorizedDomain = allowedDomains.some(d => origin.includes(d) || referer.includes(d));
+
+        if (!isBypassed && origin && !isAuthorizedDomain) {
+            return new Response(JSON.stringify({ error: 'Unauthorized origin. Cross-domain streaming disabled.' }), {
+                status: 403,
+                headers: { 'Content-Type': 'application/json' }
+            });
+        }
+
+        // --- 3. SHORT-LIVED SIGNED TOKEN EXPIRATION CHECK ---
+        const tokenExp = url.searchParams.get('exp');
+        if (tokenExp) {
+            const expTime = parseInt(tokenExp, 10);
+            if (!isNaN(expTime) && Date.now() / 1000 > expTime) {
+                return new Response(JSON.stringify({ error: 'Stream playback token has expired.' }), {
+                    status: 403,
+                    headers: { 'Content-Type': 'application/json' }
+                });
+            }
+        }
+
         // Is it a static asset path?
         const isNextAsset = url.pathname.startsWith('/_next/');
         const pathEnd = url.pathname.split('?')[0].split('.').pop()?.toLowerCase();
