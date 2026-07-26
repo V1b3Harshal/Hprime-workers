@@ -3,8 +3,6 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
     return `
 <script>
 (function() {
-    console.log('⚡️ V1b3 Proxy: Active [${provider}]');
-
     // ============================================
     // 0. ENVIRONMENT SPOOFING (Early Execution)
     // ============================================
