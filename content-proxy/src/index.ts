@@ -1,5 +1,6 @@
-//content-proxy\src\index.ts - UPGRADED VERSION
 import { ExecutionContext, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
 
 export interface Env {
     TMDB_API_KEY: string;
@@ -68,133 +69,114 @@ export interface CatalogRowConfig {
     };
 }
 
-export default {
-    async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-        if (request.method === 'OPTIONS') return new Response(null, { headers: CORS_HEADERS });
-        if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: CORS_HEADERS });
+const app = new Hono<{ Bindings: Env }>();
 
-        const url = new URL(request.url);
-        const path = url.pathname;
-        const searchParams = url.searchParams;
+app.use('*', cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'OPTIONS', 'HEAD'],
+    allowHeaders: ['Content-Type', 'X-User-Email', 'X-Admin-Key'],
+}));
 
-        // Get identifiers for rate limiting
-        const userEmail = request.headers.get('X-User-Email');
-        const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
-        const adminKey = request.headers.get('X-Admin-Key') || url.searchParams.get('admin_key');
+// Rate limiting middleware
+app.use('*', async (c, next) => {
+    const userEmail = c.req.header('X-User-Email');
+    const clientIP = c.req.header('CF-Connecting-IP') || 'unknown';
+    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+    const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
+    const isBypassed = adminKey === BYPASS_KEY;
 
-        // --- BYPASS CHECK (Admins) ---
-        const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
-        const isBypassed = adminKey === BYPASS_KEY;
+    if (!isBypassed) {
+        const ipLimit = await checkRateLimit(c.env.CACHE, `ip:${clientIP}`, RATE_LIMITS.perIP.limit, RATE_LIMITS.perIP.window);
+        if (!ipLimit.allowed) {
+            return c.json({
+                error: 'Rate limit exceeded',
+                retry_after: Math.ceil(ipLimit.retry_after),
+                limit: RATE_LIMITS.perIP.limit
+            }, 429);
+        }
 
-        // --- RATE LIMITING ---
-        if (!isBypassed) {
-            // Check IP-based rate limit first (prevents single attacker)
-            const ipLimit = await checkRateLimit(env.CACHE, `ip:${clientIP}`, RATE_LIMITS.perIP.limit, RATE_LIMITS.perIP.window);
-            if (!ipLimit.allowed) {
-                return new Response(JSON.stringify({
+        if (userEmail) {
+            const userLimit = await checkRateLimit(c.env.CACHE, `user:${userEmail}`, RATE_LIMITS.perUser.limit, RATE_LIMITS.perUser.window);
+            if (!userLimit.allowed) {
+                return c.json({
                     error: 'Rate limit exceeded',
-                    retry_after: Math.ceil(ipLimit.retry_after),
-                    limit: RATE_LIMITS.perIP.limit
-                }), { status: 429, headers: CORS_HEADERS });
-            }
-
-            // Check user-based rate limit if authenticated (more generous)
-            if (userEmail) {
-                const userLimit = await checkRateLimit(env.CACHE, `user:${userEmail}`, RATE_LIMITS.perUser.limit, RATE_LIMITS.perUser.window);
-                if (!userLimit.allowed) {
-                    return new Response(JSON.stringify({
-                        error: 'Rate limit exceeded',
-                        retry_after: Math.ceil(userLimit.retry_after),
-                        limit: RATE_LIMITS.perUser.limit
-                    }), { status: 429, headers: CORS_HEADERS });
-                }
+                    retry_after: Math.ceil(userLimit.retry_after),
+                    limit: RATE_LIMITS.perUser.limit
+                }, 429);
             }
         }
+    }
+    await next();
+});
 
-        // --- ROUTER ---
+// --- HONO ROUTES ---
 
-        // /movie/:id or /tv/:id
-        if (path.match(/^\/(movie|tv)\/\d+$/)) {
-            return handleDetails(request, path, searchParams, env, ctx);
-        }
+// /movie/:id or /tv/:id
+app.get('/movie/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
+app.get('/tv/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
 
-        // /trending/:type/:time
-        if (path.match(/^\/trending\/(movie|tv|all)\/(day|week)$/)) {
-            return handleGeneric(request, path, searchParams, env, ctx, TTL.TRENDING);
-        }
+// /tv/:id/season/:season_number
+app.get('/tv/:id/season/:season_number', (c) => handleSeason(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
 
-        // NEW: /regional/:type/:country/:list
-        // e.g. /regional/movie/IN/trending
-        if (path.match(/^\/regional\/(movie|tv)\/[A-Z]{2}\/(trending|popular|top_rated)$/)) {
-            return handleRegional(request, path, searchParams, env, ctx);
-        }
+// /trending/:type/:time
+app.get('/trending/:type/:time', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.TRENDING));
 
-        // /movie/:list or /tv/:list
-        if (path.match(/^\/(movie|tv)\/(now_playing|popular|top_rated|upcoming|airing_today|on_the_air)$/)) {
-            return handleGeneric(request, path, searchParams, env, ctx, TTL.DISCOVER);
-        }
+// /regional/:type/:country/:list
+app.get('/regional/:type/:country/:list', (c) => handleRegional(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
 
-        // /discover/movie or /discover/tv
-        if (path.startsWith('/discover/')) {
-            return handleGeneric(request, path, searchParams, env, ctx, TTL.DISCOVER);
-        }
+// /movie/:list or /tv/:list
+app.get('/movie/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
+app.get('/tv/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
 
-        // /internal/build-row
-        if (path === '/internal/build-row' && isBypassed) {
-            const body: any = await request.json();
-            const { config, tmdbKey } = body;
-            const customEnv = { ...env, TMDB_API_KEY: tmdbKey || env.TMDB_API_KEY };
-            const items = await fetchTmdbRow(config, customEnv);
-            return new Response(JSON.stringify({ items }), { headers: { 'Content-Type': 'application/json' } });
-        }
+// /discover/*
+app.get('/discover/*', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
 
-        // /batch
-        if (path === '/batch') {
-            return handleBatch(request, searchParams, env, ctx);
-        }
+// /internal/build-row
+app.post('/internal/build-row', async (c) => {
+    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+    if (adminKey !== 'V1B3_ADMIN_BYPASS_TOKEN_2026') return c.text('Unauthorized', 401);
+    const body: any = await c.req.json();
+    const { config, tmdbKey } = body;
+    const customEnv = { ...c.env, TMDB_API_KEY: tmdbKey || c.env.TMDB_API_KEY };
+    const items = await fetchTmdbRow(config, customEnv);
+    return c.json({ items });
+});
 
-        // /catalog/purge
-        if (path === '/catalog/purge' && isBypassed) {
-            const region = searchParams.get('region');
-            if (region) {
-                await env.CACHE.delete(`catalog:${region}`);
-                return new Response(JSON.stringify({ success: true, message: `Purged catalog:${region}` }), { status: 200, headers: CORS_HEADERS });
-            } else {
-                await env.CACHE.delete('catalog:IN');
-                await env.CACHE.delete('catalog:GLOBAL');
-                return new Response(JSON.stringify({ success: true, message: 'Purged all catalogs' }), { status: 200, headers: CORS_HEADERS });
-            }
-        }
+// /batch
+app.all('/batch', (c) => handleBatch(c.req.raw, new URL(c.req.url).searchParams, c.env, c.executionCtx));
 
-        // /catalog
-        if (path === '/catalog') {
-            return handleCatalog(searchParams, env);
-        }
+// /catalog/purge
+app.all('/catalog/purge', async (c) => {
+    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+    if (adminKey !== 'V1B3_ADMIN_BYPASS_TOKEN_2026') return c.text('Unauthorized', 401);
+    const region = c.req.query('region');
+    if (region) {
+        await c.env.CACHE.delete(`catalog:${region}`);
+        return c.json({ success: true, message: `Purged catalog:${region}` });
+    } else {
+        await c.env.CACHE.delete('catalog:IN');
+        await c.env.CACHE.delete('catalog:GLOBAL');
+        return c.json({ success: true, message: 'Purged all catalogs' });
+    }
+});
 
-        // /trakt/recommendations/:type/:id
-        if (path.startsWith('/trakt/recommendations/')) {
-            const pathParts = path.split('/');
-            const type = pathParts[3];
-            const id = pathParts[4];
+// /catalog
+app.get('/catalog', (c) => handleCatalog(new URL(c.req.url).searchParams, c.env));
 
-            if (!type || !id) return errorResponse('Missing type or ID in path');
-            if (type !== 'movie' && type !== 'tv') return errorResponse('Invalid type');
+// /trakt/recommendations/:type/:id
+app.get('/trakt/recommendations/:type/:id', (c) => {
+    const type = c.req.param('type');
+    const id = c.req.param('id');
+    if (!type || !id) return errorResponse('Missing type or ID in path');
+    if (type !== 'movie' && type !== 'tv') return errorResponse('Invalid type');
+    return handleTraktRecommendation(c.req.raw, type, id, c.env, c.executionCtx);
+});
 
-            return handleTraktRecommendation(request, type, id, env, ctx);
-        }
+// /image/*
+app.get('/image/*', (c) => handleImageProxy(c.req.path, new URL(c.req.url).searchParams, c.env));
 
-        // /image/ proxy
-        if (path.startsWith('/image/')) {
-            return handleImageProxy(path, searchParams, env);
-        }
-
-        // /tv/:id/season/:season_number
-        if (path.match(/^\/tv\/\d+\/season\/\d+$/)) {
-            return handleSeason(request, path, searchParams, env, ctx);
-        }
-
-        return new Response('Not Found', { status: 404, headers: CORS_HEADERS });
-    },
+export default {
+    fetch: app.fetch,
 
     // --- CRON TRIGGER: Pre-warm popular lists every hour ---
     async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
