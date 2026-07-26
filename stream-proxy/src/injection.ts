@@ -1,6 +1,29 @@
 export const getInjectedScript = (baseDomain: string, provider: string = 'vidnest') => {
-
     return `
+<style>
+/* Hide internal player duplicate fullscreen buttons across all streaming engines */
+.vjs-fullscreen-control,
+.jw-icon-fullscreen,
+.jw-button-color[aria-label*="fullscreen" i],
+.jw-button-color[aria-label*="Full Screen" i],
+[data-plyr="fullscreen"],
+.shaka-fullscreen-button,
+.art-control-fullscreen,
+.art-icon-fullscreen,
+.dplayer-full-icon,
+.vds-fullscreen-button,
+button[aria-label*="fullscreen" i],
+button[aria-label*="Full Screen" i],
+button[title*="fullscreen" i],
+button[title*="Full Screen" i],
+div[class*="fullscreen-button"],
+div[class*="FullscreenButton"] {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+</style>
 <script>
 (function() {
     // ============================================
