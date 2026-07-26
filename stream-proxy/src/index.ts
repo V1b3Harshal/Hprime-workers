@@ -213,7 +213,6 @@ export default {
                          : provider === '111movies' ? 'https://111movies.net'
                          : provider === 'peachify' ? 'https://peachify.top'
                          : provider === 'vidlink' ? 'https://vidlink.pro'
-                         : (provider === 'vidsrcpro' || provider === 'vidsrc.pro') ? 'https://vidsrc.pro'
                          : provider === 'autoembed' ? 'https://player.autoembed.cc'
                          : provider === 'embedmaster' ? 'https://embedmaster.link'
                          : provider === 'vidking' ? 'https://www.vidking.net'
@@ -240,10 +239,6 @@ export default {
                 targetUrl = type === 'movie' 
                     ? `https://vidlink.pro/movie/${id}?autoplay=true&primaryColor=e50914&secondaryColor=170000&iconColor=e50914` 
                     : `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true&primaryColor=e50914&secondaryColor=170000&iconColor=e50914&nextbutton=true`;
-            } else if (provider === 'vidsrcpro' || provider === 'vidsrc.pro') {
-                targetUrl = type === 'movie' 
-                    ? `https://vidsrc.pro/embed/movie/${id}` 
-                    : `https://vidsrc.pro/embed/tv/${id}/${s}/${e}`;
             } else if (provider === 'autoembed') {
                 targetUrl = type === 'movie' 
                     ? `https://player.autoembed.cc/embed/movie/${id}` 

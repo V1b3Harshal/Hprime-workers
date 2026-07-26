@@ -170,8 +170,36 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
         }
     } catch(e) {}
 
-    // Intercept dynamic script/iframe/source creation
+    // Intercept dynamic script/iframe/source creation & property assignments
     try {
+        function wrapSrcProperty(proto) {
+            if (!proto) return;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'src');
+            if (!desc || !desc.set) return;
+            var originalSet = desc.set;
+            Object.defineProperty(proto, 'src', {
+                get: desc.get,
+                set: function(val) {
+                    if (typeof val === 'string' && val.length > 0) {
+                        try {
+                            var urlObj = new URL(val, window.location.origin);
+                            if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                                val = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                            }
+                        } catch(e) {}
+                    }
+                    return originalSet.call(this, val);
+                },
+                configurable: true,
+                enumerable: true
+            });
+        }
+
+        wrapSrcProperty(HTMLScriptElement.prototype);
+        wrapSrcProperty(HTMLIFrameElement.prototype);
+        wrapSrcProperty(HTMLMediaElement.prototype);
+        wrapSrcProperty(HTMLSourceElement.prototype);
+
         var originalCreateElement = document.createElement;
         document.createElement = function(tagName, options) {
             var el = originalCreateElement.call(document, tagName, options);
