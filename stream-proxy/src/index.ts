@@ -84,7 +84,7 @@ export default {
         // --- 2. STRICT ORIGIN & REFERER LOCKING ---
         const origin = request.headers.get('origin') || '';
         const referer = request.headers.get('referer') || '';
-        const allowedDomains = ['hprime.xyz', 'app.hprime.xyz', 'stream.hprime.xyz', 'localhost'];
+        const allowedDomains = ['hprime.xyz', 'app.hprime.xyz', 'localhost'];
         const isAuthorizedDomain = allowedDomains.some(d => origin.includes(d) || referer.includes(d));
 
         if (!isBypassed && origin && !isAuthorizedDomain) {
@@ -92,6 +92,12 @@ export default {
                 status: 403,
                 headers: { 'Content-Type': 'application/json' }
             });
+        }
+
+        // --- DIRECT BROWSER NAVIGATION GUARD ---
+        // Prevents users from opening https://stream.hprime.xyz directly in URL bar to expose underlying targets
+        if (!isBypassed && url.pathname === '/' && !url.searchParams.has('url') && !url.searchParams.has('id')) {
+            return Response.redirect('https://hprime.xyz', 302);
         }
 
         // --- 3. SHORT-LIVED SIGNED TOKEN EXPIRATION CHECK ---
