@@ -224,6 +224,36 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
     // 3. SAFETY LAYERS
     // ============================================
     
+    // Fullscreen Delegation Interceptor
+    // Delegates iframe requestFullscreen calls to parent HPRIME window (hprime.xyz).
+    // Eliminates browser "press Esc to exit fullscreen" popups displaying provider URLs/domains!
+    try {
+        function delegateFullscreen() {
+            try {
+                if (window.parent && window.parent !== window) {
+                    var isCurrentlyFullscreen = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
+                    window.parent.postMessage({
+                        source: 'hprime_player_shield',
+                        type: 'HPRIME_FULLSCREEN_TOGGLE',
+                        isFullscreen: !isCurrentlyFullscreen
+                    }, '*');
+                    return Promise.resolve();
+                }
+            } catch(err) {}
+            return Promise.resolve();
+        }
+
+        if (Element.prototype.requestFullscreen) {
+            Element.prototype.requestFullscreen = delegateFullscreen;
+        }
+        if ((Element.prototype as any).webkitRequestFullscreen) {
+            (Element.prototype as any).webkitRequestFullscreen = delegateFullscreen;
+        }
+        if ((Element.prototype as any).msRequestFullscreen) {
+            (Element.prototype as any).msRequestFullscreen = delegateFullscreen;
+        }
+    } catch(e) {}
+
     // Popup Blocker
     var fakeWindow = {
         document: { write: function(){}, close: function(){} },
