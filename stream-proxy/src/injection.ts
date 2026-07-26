@@ -133,6 +133,68 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
     };
 
     // ============================================
+    // 3. WEB WORKER & ELEMENT SRC INTERCEPTOR (Stealth Proxy)
+    // ============================================
+    // Intercept Web Workers used by HLS/DASH engines to fetch video segments
+    try {
+        var OriginalWorker = window.Worker;
+        if (OriginalWorker) {
+            window.Worker = function(scriptURL, options) {
+                try {
+                    var urlObj = new URL(scriptURL, window.location.origin);
+                    if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                        scriptURL = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                    }
+                } catch(e) {}
+                return new OriginalWorker(scriptURL, options);
+            };
+        }
+    } catch(e) {}
+
+    // Intercept Worker importScripts
+    try {
+        if (typeof importScripts === 'function') {
+            var origImportScripts = importScripts;
+            importScripts = function() {
+                var newArgs = Array.prototype.slice.call(arguments).map(function(sUrl) {
+                    try {
+                        var urlObj = new URL(sUrl, window.location.origin);
+                        if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                            return window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                        }
+                    } catch(e) {}
+                    return sUrl;
+                });
+                return origImportScripts.apply(this, newArgs);
+            };
+        }
+    } catch(e) {}
+
+    // Intercept dynamic script/iframe/source creation
+    try {
+        var originalCreateElement = document.createElement;
+        document.createElement = function(tagName, options) {
+            var el = originalCreateElement.call(document, tagName, options);
+            var lowerTag = (tagName || '').toLowerCase();
+            if (lowerTag === 'script' || lowerTag === 'iframe' || lowerTag === 'source' || lowerTag === 'video') {
+                var originalSetAttribute = el.setAttribute;
+                el.setAttribute = function(name, value) {
+                    if ((name === 'src' || name === 'href') && typeof value === 'string') {
+                        try {
+                            var urlObj = new URL(value, window.location.origin);
+                            if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
+                                value = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                            }
+                        } catch(e) {}
+                    }
+                    return originalSetAttribute.call(this, name, value);
+                };
+            }
+            return el;
+        };
+    } catch(e) {}
+
+    // ============================================
     // 3. SAFETY LAYERS
     // ============================================
     
