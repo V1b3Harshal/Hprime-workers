@@ -118,12 +118,31 @@ export default {
         // Provider detection: query param > cookie > default
         // Dynamic JS chunks loaded by webpack at runtime don't have ?provider=
         // so we fall back to a cookie set during the initial HTML page load.
-        let provider = url.searchParams.get('provider') || '';
-        if (!provider) {
+        // Provider detection: query param > cookie > default
+        let rawProvider = url.searchParams.get('provider') || url.searchParams.get('p') || '';
+        if (!rawProvider) {
             const cookieHeader = request.headers.get('cookie') || '';
             const match = cookieHeader.match(/_provider=([^;]+)/);
-            provider = match ? match[1] : 'vidnest';
+            rawProvider = match ? match[1] : 'p1';
         }
+
+        // Map masked provider codes (p1, p2, p3...) to internal target names
+        const PROVIDER_ALIASES: Record<string, string> = {
+            p1: 'peachify',
+            p2: 'vidlink',
+            p3: 'vidsrcpro',
+            p4: 'autoembed',
+            p5: 'embedmaster',
+            p6: 'vidking',
+            p7: 'videasy',
+            p8: 'smashy',
+            p9: 'vidrock',
+            p10: '111movies',
+            p11: 'vidsrc',
+            p12: 'vidnest',
+        };
+
+        let provider = PROVIDER_ALIASES[rawProvider] || rawProvider;
 
         // Force vidnest target, completely ignore any stale vidcore cookies
         if (provider === 'vidcore') provider = 'vidnest';
