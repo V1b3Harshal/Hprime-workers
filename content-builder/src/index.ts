@@ -1,7 +1,10 @@
+import { ExecutionContext, Fetcher, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
+
 export interface Env {
     CACHE: KVNamespace;
     SUPABASE_URL: string;
     SUPABASE_ANON_KEY: string;
+    TMDB_API_KEY?: string;
     TMDB_API_KEYS: string; // Comma separated list of keys
     ADMIN_BYPASS_TOKEN: string;
     WATCHMODE_API_KEY: string;
@@ -79,7 +82,7 @@ async function buildFullCatalog(region: string, env: Env) {
                 body: JSON.stringify({ config, tmdbKey: getTmdbKey(env) })
             });
 
-            return env.PROXY_WORKER.fetch(request).then(async res => {
+            return env.PROXY_WORKER.fetch(request).then(async (res: Response) => {
                 if (!res.ok) {
                     console.error(`Fan-Out failed for ${config.title}: ${res.statusText}`);
                     return null;
@@ -92,14 +95,14 @@ async function buildFullCatalog(region: string, env: Env) {
                     isLarge: config.isLarge || false,
                     items: data.items || []
                 };
-            }).catch(e => {
+            }).catch((e: any) => {
                 console.error(`Fan-Out exception for ${config.title}:`, e);
                 return null;
             });
         });
 
         const completedRows = await Promise.all(rowPromises);
-        const rows = completedRows.filter(r => r !== null);
+        const rows = completedRows.filter((r: any) => r !== null);
 
         const catalog = { rows, builtAt: new Date().toISOString() };
         
@@ -145,9 +148,9 @@ async function handleBuildRow(request: Request, env: Env): Promise<Response> {
 // ---- HELPERS ----
 
 function getTmdbKey(env: Env): string {
-    if (!env.TMDB_API_KEYS) throw new Error("Missing TMDB_API_KEYS");
-    const keys = env.TMDB_API_KEYS.split(',').map(k => k.trim());
-    // Pick a random key (basic round-robin simulation)
+    const keysStr = env.TMDB_API_KEYS || env.TMDB_API_KEY || '';
+    if (!keysStr) throw new Error("Missing TMDB_API_KEYS");
+    const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
     return keys[Math.floor(Math.random() * keys.length)];
 }
 
@@ -196,7 +199,7 @@ async function fetchTMDB(endpoint: string, params: URLSearchParams, env: Env) {
     // In content-builder, we want fresh data, but we can respect edge cache
     const res = await fetch(url.toString(), {
         cf: { cacheTtl: 3600 }
-    });
+    } as any);
 
     if (!res.ok) {
         throw new Error(`TMDB error ${res.status}: ${res.statusText}`);
