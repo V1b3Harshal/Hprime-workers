@@ -209,7 +209,7 @@ export default {
 
         const targetBase = provider === 'vidsrc' ? 'https://vidsrc-embed.ru' 
                          : provider === 'vidrock' ? 'https://vidrock.ru' 
-                         : provider === '111movies' ? 'https://111movies.net'
+                         : provider === '111movies' ? 'https://111movies.com'
                          : provider === 'peachify' ? 'https://peachify.top'
                          : provider === 'vidlink' ? 'https://vidlink.pro'
                          : provider === 'autoembed' ? 'https://player.autoembed.cc'
