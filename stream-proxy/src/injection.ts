@@ -260,7 +260,7 @@ button[aria-label*="Fullscreen" i],
         function delegateFullscreen() {
             try {
                 if (window.parent && window.parent !== window) {
-                    var isCurrentlyFullscreen = !!(document.fullscreenElement || (document as any).webkitFullscreenElement);
+                    var isCurrentlyFullscreen = !!(document.fullscreenElement || document['webkitFullscreenElement']);
                     window.parent.postMessage({
                         source: 'hprime_player_shield',
                         type: 'HPRIME_FULLSCREEN_TOGGLE',
@@ -275,17 +275,17 @@ button[aria-label*="Fullscreen" i],
         if (Element.prototype.requestFullscreen) {
             Element.prototype.requestFullscreen = delegateFullscreen;
         }
-        if ((Element.prototype as any).webkitRequestFullscreen) {
-            (Element.prototype as any).webkitRequestFullscreen = delegateFullscreen;
+        if (Element.prototype['webkitRequestFullscreen']) {
+            Element.prototype['webkitRequestFullscreen'] = delegateFullscreen;
         }
-        if ((Element.prototype as any).msRequestFullscreen) {
-            (Element.prototype as any).msRequestFullscreen = delegateFullscreen;
+        if (Element.prototype['msRequestFullscreen']) {
+            Element.prototype['msRequestFullscreen'] = delegateFullscreen;
         }
         if (Document.prototype.requestFullscreen) {
             Document.prototype.requestFullscreen = delegateFullscreen;
         }
-        if ((Document.prototype as any).webkitRequestFullscreen) {
-            (Document.prototype as any).webkitRequestFullscreen = delegateFullscreen;
+        if (Document.prototype['webkitRequestFullscreen']) {
+            Document.prototype['webkitRequestFullscreen'] = delegateFullscreen;
         }
         try {
             document.requestFullscreen = delegateFullscreen;
