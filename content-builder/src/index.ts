@@ -69,7 +69,7 @@ async function buildFullCatalog(region: string, env: Env) {
         // Fan-Out: Request our own worker to process each row. 
         // This bypasses the 50 subrequests limit because each row gets its own invocation.
         const rowPromises = configs.map(config => {
-            const proxyUrl = new URL('https://content-proxy.v1b3-content.workers.dev/internal/build-row');
+            const proxyUrl = new URL('https://content-proxy.internal/internal/build-row');
             proxyUrl.searchParams.set('admin_key', env.ADMIN_BYPASS_TOKEN);
             
             // Use Service Binding to call content-proxy
