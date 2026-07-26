@@ -81,24 +81,27 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
             });
         }
 
+        var fetchInput = input;
+        var fetchInit = init;
+
         // --- CRITICAL UNIVERSAL PROXY OVERRIDE ---
         // Force cross-origin fetches through our Cloudflare Worker to avoid CORS!
         try {
             var urlObj = new URL(url, window.location.origin);
             if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
-                var newUrl = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                var newUrl = window.location.origin + '/https/' + urlObj.hostname + urlObj.pathname + urlObj.search;
                 if (typeof input === 'string') {
-                    arguments[0] = newUrl;
-                } else if (input instanceof Request) {
-                    arguments[0] = new Request(newUrl, input);
-                } else {
-                    input.url = newUrl;
+                    fetchInput = newUrl;
+                } else if (typeof Request !== 'undefined' && input instanceof Request) {
+                    fetchInput = new Request(newUrl, input);
+                } else if (input && typeof input === 'object') {
+                    fetchInput = Object.assign({}, input, { url: newUrl });
                 }
             }
         } catch(e) {}
 
         try {
-            return await originalFetch.apply(this, arguments);
+            return await originalFetch.call(this, fetchInput, fetchInit);
         } catch (err) {
             // If the browser natively blocked a fetch we missed, catch it and return empty
             // to stop the React player from completely crashing on unhandled promise rejections.
