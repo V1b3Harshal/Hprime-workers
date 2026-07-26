@@ -131,69 +131,72 @@ export default {
         const targetBase = provider === 'vidsrc' ? 'https://vidsrc-embed.ru' 
                          : provider === 'vidrock' ? 'https://vidrock.ru' 
                          : provider === '111movies' ? 'https://111movies.net'
+                         : provider === 'peachify' ? 'https://peachify.top'
+                         : provider === 'vidlink' ? 'https://vidlink.pro'
+                         : (provider === 'vidsrcpro' || provider === 'vidsrc.pro') ? 'https://vidsrc.pro'
+                         : provider === 'autoembed' ? 'https://player.autoembed.cc'
+                         : provider === 'embedmaster' ? 'https://embedmaster.link'
+                         : provider === 'vidking' ? 'https://www.vidking.net'
+                         : provider === 'videasy' ? 'https://player.videasy.net'
+                         : provider === 'smashy' ? 'https://player.smashy.stream'
                          : 'https://vidnest.fun';
 
-        // Translate /proxy requests from mobile client to standard paths for direct providers
+        // Translate /proxy requests from mobile/API clients to standard paths for all supported providers
         if (!targetUrl && url.pathname === '/proxy') {
-            const type = url.searchParams.get('type');
+            const type = url.searchParams.get('type') || 'movie';
             const id = url.searchParams.get('id');
+            const s = url.searchParams.get('season') || '1';
+            const e = url.searchParams.get('episode') || '1';
+
             if (provider === 'vidsrc') {
-                if (type === 'movie') {
-                    targetUrl = `https://vidsrc-embed.ru/embed/movie/${id}`;
-                } else if (type === 'tv') {
-                    const season = url.searchParams.get('season');
-                    const episode = url.searchParams.get('episode');
-                    targetUrl = `https://vidsrc-embed.ru/embed/tv/${id}/${season}-${episode}`;
-                }
-                
-                const ds_lang = url.searchParams.get('ds_lang');
-                const sub_url = url.searchParams.get('sub_url');
-                const autoplay = url.searchParams.get('autoplay') ?? '1';
-                const autonext = url.searchParams.get('autonext');
-                
-                const queryParams = new URLSearchParams();
-                if (ds_lang) queryParams.set('ds_lang', ds_lang);
-                if (sub_url) queryParams.set('sub_url', sub_url);
-                if (autoplay) queryParams.set('autoplay', autoplay);
-                if (autonext) queryParams.set('autonext', autonext);
-                
-                const qs = queryParams.toString();
-                if (qs) targetUrl += `?${qs}`;
+                targetUrl = type === 'movie' 
+                    ? `https://vidsrc-embed.ru/embed/movie/${id}?autoplay=1` 
+                    : `https://vidsrc-embed.ru/embed/tv/${id}/${s}-${e}?autoplay=1&autonext=1`;
+            } else if (provider === 'peachify') {
+                targetUrl = type === 'movie' 
+                    ? `https://peachify.top/embed/movie/${id}?autoPlay=true&accent=e50914&cast=hide&pip=hide` 
+                    : `https://peachify.top/embed/tv/${id}/${s}/${e}?autoPlay=true&accent=e50914&cast=hide&pip=hide`;
+            } else if (provider === 'vidlink') {
+                targetUrl = type === 'movie' 
+                    ? `https://vidlink.pro/movie/${id}?autoplay=true&primaryColor=e50914&secondaryColor=170000&iconColor=e50914` 
+                    : `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true&primaryColor=e50914&secondaryColor=170000&iconColor=e50914&nextbutton=true`;
+            } else if (provider === 'vidsrcpro' || provider === 'vidsrc.pro') {
+                targetUrl = type === 'movie' 
+                    ? `https://vidsrc.pro/embed/movie/${id}` 
+                    : `https://vidsrc.pro/embed/tv/${id}/${s}/${e}`;
+            } else if (provider === 'autoembed') {
+                targetUrl = type === 'movie' 
+                    ? `https://player.autoembed.cc/embed/movie/${id}` 
+                    : `https://player.autoembed.cc/embed/tv/${id}/${s}/${e}`;
+            } else if (provider === 'embedmaster') {
+                targetUrl = type === 'movie' 
+                    ? `https://embedmaster.link/movie/${id}` 
+                    : `https://embedmaster.link/tv/${id}/${s}/${e}`;
+            } else if (provider === 'vidking') {
+                targetUrl = type === 'movie' 
+                    ? `https://www.vidking.net/embed/movie/${id}?autoPlay=true&color=e50914` 
+                    : `https://www.vidking.net/embed/tv/${id}/${s}/${e}?autoPlay=true&color=e50914&nextEpisode=true&episodeSelector=true`;
+            } else if (provider === 'videasy') {
+                targetUrl = type === 'movie' 
+                    ? `https://player.videasy.net/movie/${id}?color=e50914&overlay=true` 
+                    : `https://player.videasy.net/tv/${id}/${s}/${e}?color=e50914&overlay=true&nextEpisode=true&episodeSelector=true&autoplayNextEpisode=true`;
+            } else if (provider === 'smashy') {
+                targetUrl = type === 'movie' 
+                    ? `https://player.smashy.stream/movie/${id}` 
+                    : `https://player.smashy.stream/tv/${id}?s=${s}&e=${e}`;
             } else if (provider === 'vidrock') {
-                if (type === 'movie') {
-                    targetUrl = `https://vidrock.ru/movie/${id}`;
-                } else if (type === 'tv') {
-                    const season = url.searchParams.get('season');
-                    const episode = url.searchParams.get('episode');
-                    targetUrl = `https://vidrock.ru/tv/${id}/${season}/${episode}`;
-                }
-                
-                const autoplay = url.searchParams.get('autoplay') ?? 'true';
-                const autonext = url.searchParams.get('autonext') ?? 'true';
-                const theme = url.searchParams.get('theme') ?? 'e50914';
-                const download = url.searchParams.get('download') ?? 'true';
-                const nextbutton = url.searchParams.get('nextbutton') ?? 'true';
-                const episodeselector = url.searchParams.get('episodeselector') ?? 'true';
-                const lang = url.searchParams.get('lang');
-                
-                const queryParams = new URLSearchParams();
-                queryParams.set('autoplay', autoplay);
-                queryParams.set('autonext', autonext);
-                queryParams.set('theme', theme);
-                queryParams.set('download', download);
-                queryParams.set('nextbutton', nextbutton);
-                queryParams.set('episodeselector', episodeselector);
-                if (lang) queryParams.set('lang', lang);
-                
-                targetUrl += `?${queryParams.toString()}`;
+                targetUrl = type === 'movie' 
+                    ? `https://vidrock.ru/movie/${id}?autoplay=true&autonext=true&theme=e50914` 
+                    : `https://vidrock.ru/tv/${id}/${s}/${e}?autoplay=true&autonext=true&theme=e50914`;
             } else if (provider === '111movies') {
-                if (type === 'movie') {
-                    targetUrl = `https://111movies.net/movie/${id}`;
-                } else if (type === 'tv') {
-                    const season = url.searchParams.get('season');
-                    const episode = url.searchParams.get('episode');
-                    targetUrl = `https://111movies.net/tv/${id}/${season}/${episode}`;
-                }
+                targetUrl = type === 'movie' 
+                    ? `https://111movies.net/movie/${id}` 
+                    : `https://111movies.net/tv/${id}/${s}/${e}`;
+            } else {
+                // Default Vidnest
+                targetUrl = type === 'movie' 
+                    ? `https://vidnest.fun/movie/${id}` 
+                    : `https://vidnest.fun/tv/${id}/${s}/${e}`;
             }
         }
 
