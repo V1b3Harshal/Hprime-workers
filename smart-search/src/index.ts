@@ -37,8 +37,10 @@ const app = new Hono<{ Bindings: Env }>();
 // --- MIDDLEWARE ---
 app.use('*', cors({
     origin: '*',
-    allowMethods: ['POST', 'GET', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'X-User-Email', 'X-Admin-Key'],
+    allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['*'],
+    exposeHeaders: ['*'],
+    maxAge: 86400,
 }));
 
 // --- CONFIG ---
