@@ -255,6 +255,15 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
         if ((Element.prototype as any).msRequestFullscreen) {
             (Element.prototype as any).msRequestFullscreen = delegateFullscreen;
         }
+        if (Document.prototype.requestFullscreen) {
+            Document.prototype.requestFullscreen = delegateFullscreen;
+        }
+        if ((Document.prototype as any).webkitRequestFullscreen) {
+            (Document.prototype as any).webkitRequestFullscreen = delegateFullscreen;
+        }
+        try {
+            document.requestFullscreen = delegateFullscreen;
+        } catch(e) {}
     } catch(e) {}
 
     // Popup Blocker
