@@ -81,23 +81,39 @@ export default {
             });
         }
 
-        // --- 2. STRICT ORIGIN & REFERER LOCKING ---
+        // --- 2. STRICT TOP-LEVEL BROWSER NAVIGATION & ORIGIN LOCKING ---
         const origin = request.headers.get('origin') || '';
         const referer = request.headers.get('referer') || '';
+        const secFetchDest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
+        const secFetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+
         const allowedDomains = ['hprime.xyz', 'app.hprime.xyz', 'localhost'];
         const isAuthorizedDomain = allowedDomains.some(d => origin.includes(d) || referer.includes(d));
+
+        // DIRECT BROWSER NAVIGATION GUARD:
+        // Prevents users from copying iframe/proxy URLs out of DevTools and opening them directly in browser address bar.
+        // Modern browsers set sec-fetch-dest: document and sec-fetch-site: none for direct address bar navigations.
+        if (!isBypassed && (secFetchDest === 'document' || (secFetchSite === 'none' && !referer))) {
+            const id = url.searchParams.get('id');
+            const type = url.searchParams.get('type') || 'movie';
+            const season = url.searchParams.get('season');
+            const episode = url.searchParams.get('episode');
+
+            if (id) {
+                let targetRedirect = `https://hprime.xyz/?id=${id}&type=${type}`;
+                if (season && episode) {
+                    targetRedirect += `&season=${season}&episode=${episode}`;
+                }
+                return Response.redirect(targetRedirect, 302);
+            }
+            return Response.redirect('https://hprime.xyz', 302);
+        }
 
         if (!isBypassed && origin && !isAuthorizedDomain) {
             return new Response(JSON.stringify({ error: 'Unauthorized origin. Cross-domain streaming disabled.' }), {
                 status: 403,
                 headers: { 'Content-Type': 'application/json' }
             });
-        }
-
-        // --- DIRECT BROWSER NAVIGATION GUARD ---
-        // Prevents users from opening https://stream.hprime.xyz directly in URL bar to expose underlying targets
-        if (!isBypassed && url.pathname === '/' && !url.searchParams.has('url') && !url.searchParams.has('id')) {
-            return Response.redirect('https://hprime.xyz', 302);
         }
 
         // --- 3. SHORT-LIVED SIGNED TOKEN EXPIRATION CHECK ---
