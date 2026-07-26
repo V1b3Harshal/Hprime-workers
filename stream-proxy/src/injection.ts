@@ -2,22 +2,25 @@ export const getInjectedScript = (baseDomain: string, provider: string = 'vidnes
     return `
 <style>
 /* Hide internal player duplicate fullscreen buttons across all streaming engines */
+#ButtonFullscreen,
+[class*="FullscreenButton"],
+[class*="fullscreen-button"],
+[class*="Fullscreen-button"],
+[data-media-tooltip*="fullscreen" i],
+pjsdiv,
+button[title="Fullscreen"],
+button[title="Full screen"],
+button[aria-label*="Full screen" i],
+button[aria-label*="Fullscreen" i],
+.lucide-maximize,
+.iconify--solar,
 .vjs-fullscreen-control,
 .jw-icon-fullscreen,
-.jw-button-color[aria-label*="fullscreen" i],
-.jw-button-color[aria-label*="Full Screen" i],
 [data-plyr="fullscreen"],
 .shaka-fullscreen-button,
 .art-control-fullscreen,
-.art-icon-fullscreen,
 .dplayer-full-icon,
-.vds-fullscreen-button,
-button[aria-label*="fullscreen" i],
-button[aria-label*="Full Screen" i],
-button[title*="fullscreen" i],
-button[title*="Full Screen" i],
-div[class*="fullscreen-button"],
-div[class*="FullscreenButton"] {
+.vds-fullscreen-button {
     display: none !important;
     visibility: hidden !important;
     opacity: 0 !important;
