@@ -3,6 +3,9 @@
     "target": "esnext",
     "module": "esnext",
     "moduleResolution": "bundler",
+    "types": [
+      "@cloudflare/workers-types"
+    ],
     "strict": true,
     "jsx": "react-jsx",
     "noEmit": true,
