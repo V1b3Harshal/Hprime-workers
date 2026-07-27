@@ -1,32 +1,6 @@
 export const getInjectedScript = (baseDomain: string, provider: string = 'vidnest') => {
+
     return `
-<style>
-/* Hide internal player duplicate fullscreen buttons across all streaming engines */
-#ButtonFullscreen,
-[class*="FullscreenButton"],
-[class*="fullscreen-button"],
-[class*="Fullscreen-button"],
-[data-media-tooltip*="fullscreen" i],
-pjsdiv,
-button[title="Fullscreen"],
-button[title="Full screen"],
-button[aria-label*="Full screen" i],
-button[aria-label*="Fullscreen" i],
-.lucide-maximize,
-.iconify--solar,
-.vjs-fullscreen-control,
-.jw-icon-fullscreen,
-[data-plyr="fullscreen"],
-.shaka-fullscreen-button,
-.art-control-fullscreen,
-.dplayer-full-icon,
-.vds-fullscreen-button {
-    display: none !important;
-    visibility: hidden !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
-}
-</style>
 <script>
 (function() {
     // ============================================
@@ -107,27 +81,24 @@ button[aria-label*="Fullscreen" i],
             });
         }
 
-        var fetchInput = input;
-        var fetchInit = init;
-
         // --- CRITICAL UNIVERSAL PROXY OVERRIDE ---
         // Force cross-origin fetches through our Cloudflare Worker to avoid CORS!
         try {
             var urlObj = new URL(url, window.location.origin);
             if (urlObj.hostname !== window.location.hostname && urlObj.protocol.startsWith('http')) {
-                var newUrl = window.location.origin + '/https/' + urlObj.hostname + urlObj.pathname + urlObj.search;
+                var newUrl = window.location.origin + '/https://' + urlObj.hostname + urlObj.pathname + urlObj.search;
                 if (typeof input === 'string') {
-                    fetchInput = newUrl;
-                } else if (typeof Request !== 'undefined' && input instanceof Request) {
-                    fetchInput = new Request(newUrl, input);
-                } else if (input && typeof input === 'object') {
-                    fetchInput = Object.assign({}, input, { url: newUrl });
+                    arguments[0] = newUrl;
+                } else if (input instanceof Request) {
+                    arguments[0] = new Request(newUrl, input);
+                } else {
+                    input.url = newUrl;
                 }
             }
         } catch(e) {}
 
         try {
-            return await originalFetch.call(this, fetchInput, fetchInit);
+            return await originalFetch.apply(this, arguments);
         } catch (err) {
             // If the browser natively blocked a fetch we missed, catch it and return empty
             // to stop the React player from completely crashing on unhandled promise rejections.
@@ -253,45 +224,6 @@ button[aria-label*="Fullscreen" i],
     // 3. SAFETY LAYERS
     // ============================================
     
-    // Fullscreen Delegation Interceptor
-    // Delegates iframe requestFullscreen calls to parent HPRIME window (hprime.xyz).
-    // Eliminates browser "press Esc to exit fullscreen" popups displaying provider URLs/domains!
-    try {
-        function delegateFullscreen() {
-            try {
-                if (window.parent && window.parent !== window) {
-                    var isCurrentlyFullscreen = !!(document.fullscreenElement || document['webkitFullscreenElement']);
-                    window.parent.postMessage({
-                        source: 'hprime_player_shield',
-                        type: 'HPRIME_FULLSCREEN_TOGGLE',
-                        isFullscreen: !isCurrentlyFullscreen
-                    }, '*');
-                    return Promise.resolve();
-                }
-            } catch(err) {}
-            return Promise.resolve();
-        }
-
-        if (Element.prototype.requestFullscreen) {
-            Element.prototype.requestFullscreen = delegateFullscreen;
-        }
-        if (Element.prototype['webkitRequestFullscreen']) {
-            Element.prototype['webkitRequestFullscreen'] = delegateFullscreen;
-        }
-        if (Element.prototype['msRequestFullscreen']) {
-            Element.prototype['msRequestFullscreen'] = delegateFullscreen;
-        }
-        if (Document.prototype.requestFullscreen) {
-            Document.prototype.requestFullscreen = delegateFullscreen;
-        }
-        if (Document.prototype['webkitRequestFullscreen']) {
-            Document.prototype['webkitRequestFullscreen'] = delegateFullscreen;
-        }
-        try {
-            document.requestFullscreen = delegateFullscreen;
-        } catch(e) {}
-    } catch(e) {}
-
     // Popup Blocker
     var fakeWindow = {
         document: { write: function(){}, close: function(){} },
