@@ -77,13 +77,19 @@ app.use('*', cors({
     allowHeaders: ['Content-Type', 'X-User-Email', 'X-Admin-Key'],
 }));
 
-// Rate limiting middleware
+// Rate limiting & security signature middleware
 app.use('*', async (c, next) => {
+    const signature = c.req.header('X-HPrime-Internal-Signature');
     const userEmail = c.req.header('X-User-Email');
     const clientIP = c.req.header('CF-Connecting-IP') || 'unknown';
     const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
     const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
     const isBypassed = adminKey === BYPASS_KEY;
+    const INTERNAL_SIG = 'HPRIME_INTERNAL_EDGE_AUTH_2026_v9x7';
+
+    if (!isBypassed && signature !== INTERNAL_SIG) {
+        return c.json({ error: 'Forbidden. Direct worker access is restricted.' }, 403);
+    }
 
     if (!isBypassed) {
         const ipLimit = await checkRateLimit(c.env.CACHE, `ip:${clientIP}`, RATE_LIMITS.perIP.limit, RATE_LIMITS.perIP.window);
@@ -112,24 +118,24 @@ app.use('*', async (c, next) => {
 // --- HONO ROUTES ---
 
 // /movie/:id or /tv/:id
-app.get('/movie/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
-app.get('/tv/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
+app.get('/movie/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any));
+app.get('/tv/:id', (c) => handleDetails(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any));
 
 // /tv/:id/season/:season_number
-app.get('/tv/:id/season/:season_number', (c) => handleSeason(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
+app.get('/tv/:id/season/:season_number', (c) => handleSeason(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any));
 
 // /trending/:type/:time
-app.get('/trending/:type/:time', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.TRENDING));
+app.get('/trending/:type/:time', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any, TTL.TRENDING));
 
 // /regional/:type/:country/:list
-app.get('/regional/:type/:country/:list', (c) => handleRegional(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx));
+app.get('/regional/:type/:country/:list', (c) => handleRegional(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any));
 
 // /movie/:list or /tv/:list
-app.get('/movie/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
-app.get('/tv/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
+app.get('/movie/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any, TTL.DISCOVER));
+app.get('/tv/:list', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any, TTL.DISCOVER));
 
 // /discover/*
-app.get('/discover/*', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx, TTL.DISCOVER));
+app.get('/discover/*', (c) => handleGeneric(c.req.raw, c.req.path, new URL(c.req.url).searchParams, c.env, c.executionCtx as any, TTL.DISCOVER));
 
 // /internal/build-row
 app.post('/internal/build-row', async (c) => {
@@ -143,7 +149,7 @@ app.post('/internal/build-row', async (c) => {
 });
 
 // /batch
-app.all('/batch', (c) => handleBatch(c.req.raw, new URL(c.req.url).searchParams, c.env, c.executionCtx));
+app.all('/batch', (c) => handleBatch(c.req.raw, new URL(c.req.url).searchParams, c.env, c.executionCtx as any));
 
 // /catalog/purge
 app.all('/catalog/purge', async (c) => {
@@ -169,7 +175,7 @@ app.get('/trakt/recommendations/:type/:id', (c) => {
     const id = c.req.param('id');
     if (!type || !id) return errorResponse('Missing type or ID in path');
     if (type !== 'movie' && type !== 'tv') return errorResponse('Invalid type');
-    return handleTraktRecommendation(c.req.raw, type, id, c.env, c.executionCtx);
+    return handleTraktRecommendation(c.req.raw, type, id, c.env, c.executionCtx as any);
 });
 
 // /image/*

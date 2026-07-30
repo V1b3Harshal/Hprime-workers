@@ -28,8 +28,20 @@ const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors({
   origin: '*',
   allowMethods: ['GET', 'POST', 'PUT'],
-  allowHeaders: ['Content-Type', 'Authorization', 'X-Webhook-Secret'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Webhook-Secret', 'X-HPrime-Internal-Signature'],
 }));
+
+app.use('*', async (c, next) => {
+  if (c.req.path === '/health') return next();
+  const signature = c.req.header('X-HPrime-Internal-Signature');
+  const webhookSecret = c.req.header('X-Webhook-Secret');
+  const INTERNAL_SIG = 'HPRIME_INTERNAL_EDGE_AUTH_2026_v9x7';
+
+  if (signature !== INTERNAL_SIG && (!webhookSecret || webhookSecret !== c.env.WEBHOOK_SECRET)) {
+    return c.json({ error: 'Forbidden. Direct worker access is restricted.' }, 403);
+  }
+  await next();
+});
 
 // --- Health Check ---
 app.get('/health', (c) => c.json({ status: 'ok', service: 'behavioral-engine', timestamp: new Date().toISOString() }));
