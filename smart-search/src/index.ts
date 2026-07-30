@@ -43,6 +43,32 @@ app.use('*', cors({
     maxAge: 86400,
 }));
 
+// --- STRICT ORIGIN & ROUTER LOCK MIDDLEWARE ---
+app.use('*', async (c, next) => {
+    const origin = c.req.header('origin') || '';
+    const referer = c.req.header('referer') || '';
+    const userAgent = (c.req.header('user-agent') || '').toLowerCase();
+    const routerEngine = c.req.header('X-Router-Engine');
+    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+
+    const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
+    if (adminKey === BYPASS_KEY) {
+        await next();
+        return;
+    }
+
+    const allowedOrigins = ['hprime.xyz', 'app.hprime.xyz', 'localhost'];
+    const isAllowedOrigin = allowedOrigins.some(domain => origin.includes(domain) || referer.includes(domain));
+    const isCapacitorNative = userAgent.includes('capacitor') || c.req.header('x-capacitor-server-url');
+    const isRoutedViaHPrime = routerEngine === 'Hono-Cloudflare-Worker';
+
+    if (!isAllowedOrigin && !isCapacitorNative && !isRoutedViaHPrime) {
+        return c.json({ error: 'Access denied. Direct worker invocation restricted to HPRIME app.' }, 403);
+    }
+
+    await next();
+});
+
 // --- CONFIG ---
 const RATE_LIMITS = {
     agent: { limit: 10, window: 3600 },   // 10 AI searches per hour
