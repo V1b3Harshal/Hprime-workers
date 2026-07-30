@@ -278,10 +278,21 @@ app.get('/search/trending', async (c) => {
 });
 
 app.get('/search/suggest', async (c) => {
-    const query = c.req.query('q');
+    const query = (c.req.query('q') || '').trim().toLowerCase();
     if (!query) return c.json({ data: [] });
+
+    const cache = caches.default;
+    const cacheKey = new Request(c.req.url);
+    const cachedResponse = await cache.match(cacheKey);
+    if (cachedResponse) return cachedResponse;
+
     const matches = await searchTMDBMulti({ ...c.env, TMDB_API_KEY: getNextTMDBKey(c.env) }, query);
-    return c.json({ data: matches.slice(0, 5) });
+    const resPayload = { data: matches.slice(0, 5) };
+    const response = c.json(resPayload, 200, {
+        'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+    });
+    c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+    return response;
 });
 
 // AI & TMDB HELPERS
