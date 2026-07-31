@@ -79,12 +79,14 @@ app.use('*', cors({
 
 // Rate limiting & security signature middleware
 app.use('*', async (c, next) => {
+    const url = new URL(c.req.url);
+    const isImageProxyRequest = url.pathname.startsWith('/image/');
     const signature = c.req.header('X-HPrime-Internal-Signature');
     const userEmail = c.req.header('X-User-Email');
     const clientIP = c.req.header('CF-Connecting-IP') || 'unknown';
     const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
     const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
-    const isBypassed = adminKey === BYPASS_KEY;
+    const isBypassed = adminKey === BYPASS_KEY || isImageProxyRequest;
     const INTERNAL_SIG = 'HPRIME_INTERNAL_EDGE_AUTH_2026_v9x7';
 
     if (!isBypassed && signature !== INTERNAL_SIG) {
@@ -426,14 +428,26 @@ async function handleImageProxy(path: string, params: URLSearchParams, env: Env)
     const cleanPath = path.replace('/image', '');
     const url = `https://image.tmdb.org${cleanPath}`;
 
-    const resp = await fetch(url);
-    const newHeaders = new Headers(resp.headers);
-    newHeaders.set('Access-Control-Allow-Origin', '*');
+    try {
+        const resp = await fetch(url, {
+            cf: {
+                cacheTtl: 31536000, // 1 year Cloudflare Edge Cache
+                cacheEverything: true
+            }
+        } as any);
 
-    return new Response(resp.body, {
-        status: resp.status,
-        headers: newHeaders
-    });
+        const newHeaders = new Headers(resp.headers);
+        newHeaders.set('Access-Control-Allow-Origin', '*');
+        newHeaders.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+
+        return new Response(resp.body, {
+            status: resp.status,
+            headers: newHeaders
+        });
+    } catch (e: any) {
+        console.error(`[Worker Image Proxy Error] Path: ${path}`, e);
+        return new Response('Image Fetch Error', { status: 500 });
+    }
 }
 
 async function handleSeason(request: Request, path: string, params: URLSearchParams, env: Env, ctx: ExecutionContext) {
