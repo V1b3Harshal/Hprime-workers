@@ -19,7 +19,7 @@ const pendingRequests = new Map<string, Promise<any>>();
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-User-Email, X-Admin-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, X-User-Email, X-Admin-Key, X-HPrime-Internal-Signature, x-hp-sig, x-hp-t, x-hp-nonce',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'X-XSS-Protection': '1; mode=block',
@@ -74,11 +74,13 @@ const app = new Hono<{ Bindings: Env }>();
 app.use('*', cors({
     origin: '*',
     allowMethods: ['GET', 'POST', 'OPTIONS', 'HEAD'],
-    allowHeaders: ['Content-Type', 'X-User-Email', 'X-Admin-Key'],
+    allowHeaders: ['Content-Type', 'X-User-Email', 'X-Admin-Key', 'X-HPrime-Internal-Signature', 'x-hp-sig', 'x-hp-t', 'x-hp-nonce'],
 }));
 
 // Rate limiting & security signature middleware
 app.use('*', async (c, next) => {
+    if (c.req.method === 'OPTIONS') return await next();
+
     const url = new URL(c.req.url);
     const isImageProxyRequest = url.pathname.startsWith('/image/');
     const signature = c.req.header('X-HPrime-Internal-Signature');

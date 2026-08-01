@@ -132,9 +132,9 @@ export default {
         }
 
         // Is it a static asset path?
-        const isNextAsset = url.pathname.startsWith('/_next/');
+        const isViteAsset = url.pathname.startsWith('/assets/');
         const pathEnd = url.pathname.split('?')[0].split('.').pop()?.toLowerCase();
-        const isStaticAsset = isNextAsset || ['ts', 'jpg', 'png', 'jpeg', 'gif', 'css', 'js', 'woff', 'woff2', 'svg'].includes(pathEnd || '');
+        const isStaticAsset = isViteAsset || ['ts', 'jpg', 'png', 'jpeg', 'gif', 'css', 'js', 'woff', 'woff2', 'svg'].includes(pathEnd || '');
 
         // --- RATE LIMITING ---
         let rateCheck = { allowed: true, remaining: RATE_LIMIT_MAX, resetIn: 0 };
