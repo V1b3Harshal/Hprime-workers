@@ -440,7 +440,13 @@ async function handleImageProxy(path: string, params: URLSearchParams, env: Env)
 
         const newHeaders = new Headers(resp.headers);
         newHeaders.set('Access-Control-Allow-Origin', '*');
-        newHeaders.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+
+        // Only cache successful responses — never cache errors/404s
+        if (resp.ok) {
+            newHeaders.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+        } else {
+            newHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
 
         return new Response(resp.body, {
             status: resp.status,
@@ -448,7 +454,7 @@ async function handleImageProxy(path: string, params: URLSearchParams, env: Env)
         });
     } catch (e: any) {
         console.error(`[Worker Image Proxy Error] Path: ${path}`, e);
-        return new Response('Image Fetch Error', { status: 500 });
+        return new Response('Image Fetch Error', { status: 500, headers: { 'Cache-Control': 'no-cache' } });
     }
 }
 
