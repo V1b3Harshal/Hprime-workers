@@ -428,7 +428,10 @@ async function handleBatch(request: Request, params: URLSearchParams, env: Env, 
 
 async function handleImageProxy(path: string, params: URLSearchParams, env: Env) {
     const cleanPath = path.replace('/image', '');
-    const url = `https://image.tmdb.org${cleanPath}`;
+    
+    // Free Tier Alternative: Use wsrv.nl to convert images to highly compressed WebP on the fly.
+    // We force output=webp so Cloudflare caches one universally supported optimized format.
+    const url = `https://wsrv.nl/?url=image.tmdb.org${cleanPath}&output=webp`;
 
     try {
         const resp = await fetch(url, {
@@ -440,9 +443,10 @@ async function handleImageProxy(path: string, params: URLSearchParams, env: Env)
 
         const newHeaders = new Headers(resp.headers);
         newHeaders.set('Access-Control-Allow-Origin', '*');
-
+        
         // Only cache successful responses — never cache errors/404s
         if (resp.ok) {
+            newHeaders.set('Content-Type', 'image/webp');
             newHeaders.set('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
         } else {
             newHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
