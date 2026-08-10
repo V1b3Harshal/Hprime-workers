@@ -33,6 +33,13 @@ app.use('*', cors({
 
 app.use('*', async (c, next) => {
   if (c.req.path === '/health') return next();
+
+  // Enforce 64KB Request Body Limit
+  const contentLength = c.req.header('content-length');
+  if (contentLength && parseInt(contentLength, 10) > 64 * 1024) {
+    return c.json({ error: 'Payload size exceeds 64KB limit' }, 413);
+  }
+
   const signature = c.req.header('X-HPrime-Internal-Signature');
   const webhookSecret = c.req.header('X-Webhook-Secret');
   const INTERNAL_SIG = 'HPRIME_INTERNAL_EDGE_AUTH_2026_v9x7';
@@ -50,6 +57,7 @@ app.get('/health', (c) => c.json({ status: 'ok', service: 'behavioral-engine', t
 async function supabaseQuery(env: Env, path: string, options?: RequestInit) {
   return fetch(`${env.SUPABASE_URL}/rest/v1/${path}`, {
     ...options,
+    signal: options?.signal || AbortSignal.timeout(5000),
     headers: {
       'Content-Type': 'application/json',
       apikey: env.SUPABASE_SERVICE_KEY,

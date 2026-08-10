@@ -426,15 +426,60 @@ async function handleBatch(request: Request, params: URLSearchParams, env: Env, 
     return response;
 }
 
+const ALLOWED_OUTBOUND_HOSTS = new Set([
+    'api.themoviedb.org',
+    'api.trakt.tv',
+    'api.watchmode.com',
+    'image.tmdb.org',
+    'wsrv.nl'
+]);
+
+/**
+ * Enforces Outbound Fetch Security (SSRF & Resource-Exhaustion Protection):
+ * 1. Strict Compile-Time Host Allowlist check before any fetch
+ * 2. Mandatory 5s Timeout (AbortSignal.timeout)
+ * 3. 5MB Response Buffer Ceiling
+ */
+async function safeFetchUpstream(targetUrl: string, init?: RequestInit): Promise<Response> {
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.toLowerCase();
+    
+    if (!ALLOWED_OUTBOUND_HOSTS.has(host) && !host.endsWith('.supabase.co')) {
+        throw new Error(`[Security] Outbound fetch blocked: host '${host}' is not in the allowlist`);
+    }
+
+    const fetchInit: RequestInit = {
+        ...init,
+        signal: init?.signal || AbortSignal.timeout(5000)
+    };
+
+    const resp = await fetch(targetUrl, fetchInit);
+
+    const contentLength = resp.headers.get('content-length');
+    if (contentLength && parseInt(contentLength, 10) > 5 * 1024 * 1024) {
+        throw new Error(`[Security] Outbound response rejected: payload size exceeds 5MB limit (${contentLength} bytes)`);
+    }
+
+    return resp;
+}
+
 async function handleImageProxy(path: string, params: URLSearchParams, env: Env) {
     const cleanPath = path.replace('/image', '');
     
+    // Strict path validation to prevent path traversal or SSRF manipulation
+    if (!/^\/t\/p\/(w[0-9]+|original)\/[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$/i.test(cleanPath)) {
+        return new Response(JSON.stringify({ error: 'Invalid image path format' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' }
+        });
+    }
+
     // Free Tier Alternative: Use wsrv.nl to convert images to highly compressed WebP on the fly.
     // We force output=webp so Cloudflare caches one universally supported optimized format.
     const url = `https://wsrv.nl/?url=image.tmdb.org${cleanPath}&output=webp`;
 
     try {
-        const resp = await fetch(url, {
+        const resp = await safeFetchUpstream(url, {
             cf: {
                 cacheTtl: 31536000, // 1 year Cloudflare Edge Cache
                 cacheEverything: true
@@ -510,7 +555,7 @@ async function handleTraktRecommendation(request: Request, type: string, id: str
     try {
         // Get Trakt ID from TMDB ID
         const lookupUrl = "https://api.trakt.tv/search/tmdb/" + id + "?type=" + type;
-        const lookupRes = await fetch(lookupUrl, {
+        const lookupRes = await safeFetchUpstream(lookupUrl, {
             headers: {
                 'trakt-api-version': '2',
                 'trakt-api-key': env.TRAKT_CLIENT_ID
@@ -533,7 +578,7 @@ async function handleTraktRecommendation(request: Request, type: string, id: str
         const endpointType = type === 'movie' ? 'movies' : 'shows';
         const relatedUrl = "https://api.trakt.tv/" + endpointType + "/" + traktId + "/related?limit=10";
 
-        const relatedRes = await fetch(relatedUrl, {
+        const relatedRes = await safeFetchUpstream(relatedUrl, {
             headers: {
                 'trakt-api-version': '2',
                 'trakt-api-key': env.TRAKT_CLIENT_ID
@@ -619,7 +664,7 @@ async function fetchHomepageCollections(region: string, env: Env): Promise<Catal
     };
     
     try {
-        const res = await fetch(url, { headers });
+        const res = await safeFetchUpstream(url, { headers });
         if (!res.ok) {
             throw new Error(`Supabase returned status ${res.status}`);
         }
@@ -712,7 +757,7 @@ async function fetchWatchmodeRow(config: CatalogRowConfig, env: Env) {
     const p = config.watchmodeParams!;
     const url = `https://api.watchmode.com/v1/list-titles/?apiKey=${env.WATCHMODE_API_KEY}&region=${p.region}&types=${p.types}&sort_by=${p.sort_by || 'relevance_desc'}&limit=${p.limit || 20}${p.source_ids ? `&source_ids=${p.source_ids}` : ''}${p.genres ? `&genres=${p.genres}` : ''}`;
 
-    const res = await fetch(url);
+    const res = await safeFetchUpstream(url);
     if (!res.ok) {
         console.error(`Watchmode API returned status ${res.status} for row ${config.title}`);
         return [];
@@ -976,7 +1021,7 @@ async function fetchTMDB(endpoint: string, params: URLSearchParams, env: Env): P
 
         try {
             // Abort if TMDB doesn't respond within 4s — prevents worker hanging
-            const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+            const resp = await safeFetchUpstream(url, { signal: AbortSignal.timeout(4000) });
             if (resp.status === 429) {
                 console.warn(`Rate Limit on key ${key.slice(0, 4)}...`);
                 if (i < MAX_ATTEMPTS - 1) await new Promise(r => setTimeout(r, 600));

@@ -45,6 +45,12 @@ app.use('*', cors({
 
 // --- STRICT INTERNAL SIGNATURE & ROUTER LOCK MIDDLEWARE ---
 app.use('*', async (c, next) => {
+    // Enforce 64KB Request Body Limit
+    const contentLength = c.req.header('content-length');
+    if (contentLength && parseInt(contentLength, 10) > 64 * 1024) {
+        return c.json({ error: 'Payload size exceeds 64KB limit' }, 413);
+    }
+
     const signature = c.req.header('X-HPrime-Internal-Signature');
     const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
 
