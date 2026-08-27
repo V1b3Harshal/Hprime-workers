@@ -51,8 +51,8 @@ app.use('*', async (c, next) => {
         return c.json({ error: 'Payload size exceeds 64KB limit' }, 413);
     }
 
-    const signature = c.req.header('X-HPrime-Internal-Signature');
-    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+    const signature = c.req.header('x-hprime-internal-signature') || c.req.header('X-HPrime-Internal-Signature');
+    const adminKey = c.req.header('x-admin-key') || c.req.header('X-Admin-Key') || c.req.query('admin_key');
 
     const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
     if (adminKey === BYPASS_KEY) {
@@ -99,6 +99,10 @@ app.post('/search/agent', async (c) => {
     const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
     const isBypassed = adminKey === BYPASS_KEY;
 
+    // Enforce authentication for search
+    if (!isBypassed && !userEmail && !c.req.header('Authorization')) {
+        return c.json({ error: 'Unauthorized. Sign in required to search.' }, 401);
+    }
     // 0. SAFETY CHECK
     const lowerQuery = query.toLowerCase();
     if (SAFETY_BLOCKLIST.some(term => lowerQuery.includes(term))) {
@@ -135,18 +139,24 @@ app.post('/search/agent', async (c) => {
         const tmdbMod = { ...c.env, TMDB_API_KEY: getNextTMDBKey(c.env) };
 
         if (mode === 'library') {
-            let results = await searchTMDBMulti(tmdbMod, query);
-            if (results.length === 0 && query.length > 3) {
+            const searchRes = await searchTMDBMulti(tmdbMod, query);
+            let results = searchRes.matches || [];
+            let people = searchRes.people || [];
+
+            if (results.length === 0 && people.length === 0 && query.length > 3) {
                 const repairedQuery = await runSmartRepair(c.env, query);
                 if (repairedQuery && repairedQuery !== query) {
-                    results = await searchTMDBMulti(tmdbMod, repairedQuery);
+                    const repairedRes = await searchTMDBMulti(tmdbMod, repairedQuery);
+                    results = repairedRes.matches || [];
+                    people = repairedRes.people || [];
                 }
             }
-            const responsePayload = { type: 'library', items: [], matches: results };
-            if (c.env.CACHE) {
-                c.executionCtx.waitUntil(saveSearchHistory(c.env, userEmail, query, mode));
-            }
-            return c.json(responsePayload);
+
+            return c.json({
+                type: 'library',
+                people: people,
+                matches: results
+            });
         }
 
         // AGENT MODE
@@ -234,7 +244,7 @@ app.post('/search/agent', async (c) => {
         const responsePayload = {
             type: 'chat',
             message: aiResponse.chat_message,
-            items: finalItems.filter(item => item.discovery_source === 'ai_agent').slice(0, 10),
+            items: finalItems.slice(0, 15),
             matches: tmdbDirect.slice(0, 10),
             metadata: { used_exa: exaResults.length > 0 }
         };
@@ -243,7 +253,6 @@ app.post('/search/agent', async (c) => {
             c.executionCtx.waitUntil(c.env.CACHE.put(cacheKey, JSON.stringify(responsePayload), { expirationTtl: CACHE_TTL }));
             c.executionCtx.waitUntil(saveSearchHistory(c.env, userEmail, query, mode));
         }
-
         return c.json(responsePayload);
     } catch (e: any) {
         console.error("Search Error:", e);
@@ -292,14 +301,71 @@ async function runSmartRepair(env: Env, query: string): Promise<string | null> {
 }
 
 app.get('/search/trending', async (c) => {
-    const userEmail = c.req.header('X-User-Email');
-    if (!userEmail || !c.env.CACHE) return c.json([]);
+    const tmdbKey = c.env.TMDB_API_KEY || 'b9a19e9c2768f2348d21366541f10447';
+    const cacheKey = 'trending:searches:v2';
+
+    if (c.env.CACHE) {
+        try {
+            const cached = await c.env.CACHE.get(cacheKey, 'json');
+            if (cached) {
+                return c.json(cached, 200, {
+                    'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+                });
+            }
+        } catch { /* ignore */ }
+    }
+
     try {
-        const historyKey = `history:${userEmail}`;
-        const historyStr = await c.env.CACHE.get(historyKey);
-        if (historyStr) return c.json(JSON.parse(historyStr).slice(0, 10));
-    } catch (e) { /* ignore */ }
-    return c.json([]);
+        const [mediaRes, peopleRes] = await Promise.all([
+            fetch(`https://api.themoviedb.org/3/trending/all/day?api_key=${tmdbKey}&language=en-US`),
+            fetch(`https://api.themoviedb.org/3/trending/person/day?api_key=${tmdbKey}&language=en-US`)
+        ]);
+
+        const mediaData = (mediaRes && mediaRes.ok) ? await mediaRes.json() as any : {};
+        const peopleData = (peopleRes && peopleRes.ok) ? await peopleRes.json() as any : {};
+
+        const mediaTitles = (mediaData?.results || [])
+            .filter((m: any) => (m.title || m.name) && m.poster_path && ((m.vote_count || 0) > 10 || (m.popularity || 0) > 8))
+            .map((m: any) => m.title || m.name)
+            .slice(0, 16);
+
+        const peopleNames = (peopleData?.results || [])
+            .filter((p: any) => p.name && p.profile_path && (p.popularity || 0) > 7)
+            .map((p: any) => p.name)
+            .slice(0, 10);
+
+        const iconicHits = [
+            "Oppenheimer", "Severance", "Stranger Things", "Interstellar",
+            "Breaking Bad", "The Dark Knight", "Game of Thrones", "Fight Club",
+            "The Matrix", "Attack on Titan", "Inception", "Dune"
+        ];
+
+        const trendingList = Array.from(new Set([...mediaTitles, ...peopleNames, ...iconicHits]));
+
+        const payload = {
+            status: 'success',
+            data: trendingList,
+            categories: {
+                trending: mediaTitles.slice(0, 12),
+                people: peopleNames.slice(0, 8),
+                hits: iconicHits
+            },
+            updatedAt: new Date().toISOString()
+        };
+        if (c.env.CACHE) {
+            c.executionCtx.waitUntil(c.env.CACHE.put(cacheKey, JSON.stringify(payload), { expirationTtl: 86400 })); // 24 Hour TTL
+        }
+
+        return c.json(payload, 200, {
+            'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+        });
+    } catch {
+        return c.json({
+            status: 'fallback',
+            data: ["Oppenheimer", "Severance", "Stranger Things", "Cillian Murphy", "Interstellar", "Breaking Bad"],
+            updatedAt: new Date().toISOString()
+        });
+    }
 });
 
 app.get('/search/suggest', async (c) => {
@@ -311,13 +377,61 @@ app.get('/search/suggest', async (c) => {
     const cachedResponse = await cache.match(cacheKey);
     if (cachedResponse) return cachedResponse;
 
-    const matches = await searchTMDBMulti({ ...c.env, TMDB_API_KEY: getNextTMDBKey(c.env) }, query);
-    const resPayload = { data: matches.slice(0, 5) };
+    const searchRes = await searchTMDBMulti({ ...c.env, TMDB_API_KEY: getNextTMDBKey(c.env) }, query);
+    const resPayload = { data: (searchRes.matches || []).slice(0, 5) };
     const response = c.json(resPayload, 200, {
         'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
     });
     c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
     return response;
+});
+// --- DEDICATED PERSON / ACTOR PROFILE & FILMOGRAPHY ENDPOINT ---
+app.get('/person/:id', async (c) => {
+    const personId = c.req.param('id');
+    const tmdbKey = c.env.TMDB_API_KEY || 'b9a19e9c2768f2348d21366541f10447';
+    try {
+        const [personRes, creditsRes] = await Promise.all([
+            fetch(`https://api.themoviedb.org/3/person/${personId}?api_key=${tmdbKey}&language=en-US`),
+            fetch(`https://api.themoviedb.org/3/person/${personId}/combined_credits?api_key=${tmdbKey}&language=en-US`)
+        ]);
+        const personData = await personRes.json() as any;
+        const creditsData = await creditsRes.json() as any;
+
+        const castWorks = (creditsData.cast || []).filter((i: any) => i.poster_path);
+        const crewWorks = (creditsData.crew || []).filter((i: any) => i.poster_path && (i.job === 'Director' || i.department === 'Directing' || i.department === 'Writing' || i.job === 'Producer'));
+        const combined = [...castWorks, ...crewWorks];
+        const unique = Array.from(new Map(combined.map((m: any) => [m.id, m])).values());
+        unique.sort((a: any, b: any) => (b.vote_count || 0) - (a.vote_count || 0));
+
+        const works = unique.map((m: any) => ({
+            id: m.id,
+            title: m.title || m.name,
+            posterPath: m.poster_path,
+            backdropPath: m.backdrop_path,
+            mediaType: m.media_type || (m.first_air_date ? 'tv' : 'movie'),
+            releaseDate: m.release_date || m.first_air_date || '',
+            year: (m.release_date || m.first_air_date || "").split('-')[0],
+            voteAverage: m.vote_average,
+            voteCount: m.vote_count,
+            job: m.job || (castWorks.some((c: any) => c.id === m.id) ? 'Cast' : 'Crew')
+        }));
+
+        return c.json({
+            status: 'success',
+            data: {
+                id: personData.id,
+                name: personData.name,
+                biography: personData.biography || '',
+                birthday: personData.birthday || null,
+                placeOfBirth: personData.place_of_birth || null,
+                knownFor: personData.known_for_department || 'Acting',
+                profilePath: personData.profile_path || null,
+                works: works
+            }
+        });
+    } catch (e: any) {
+        return c.json({ status: 'error', message: e.message }, 500);
+    }
 });
 
 // AI & TMDB HELPERS
@@ -329,10 +443,10 @@ async function runAgentReasoning(env: Env, context: any) {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: "llama-3.3-70b-versatile",
+                model: "openai/gpt-oss-120b",
                 messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
                 response_format: { type: "json_object" },
-                temperature: 0.2
+                temperature: 0.3
             })
         });
         const data = await resp.json() as any;
@@ -340,20 +454,89 @@ async function runAgentReasoning(env: Env, context: any) {
     } catch (e) { return { chat_message: "Results based on your search.", suggested_titles: [] }; }
 }
 
-async function searchTMDBMulti(env: any, query: string) {
-    const url = `https://api.themoviedb.org/3/search/multi?api_key=${env.TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false&language=en-US`;
+async function searchTMDBMulti(env: any, query: string): Promise<{ people: any[]; matches: any[] }> {
+    const tmdbKey = env.TMDB_API_KEY || 'b9a19e9c2768f2348d21366541f10447';
+    const url = `https://api.themoviedb.org/3/search/multi?api_key=${tmdbKey}&query=${encodeURIComponent(query)}&include_adult=false&language=en-US`;
     const res = await fetch(url);
-    if (!res.ok) return [];
+    if (!res.ok) return { people: [], matches: [] };
     const data = await res.json() as any;
-    return (data.results || [])
-        .filter((i: any) => (i.media_type === 'movie' || i.media_type === 'tv') && i.poster_path)
-        .map((m: any) => ({
-            id: m.id, title: m.title || m.name, overview: m.overview, posterPath: m.poster_path,
-            backdropPath: m.backdrop_path, mediaType: m.media_type,
-            releaseDate: m.release_date || m.first_air_date,
-            year: (m.release_date || m.first_air_date || "").split('-')[0],
-            voteAverage: m.vote_average, genreIds: m.genre_ids
+    const raw = data.results || [];
+    const cleanQ = (query || '').trim().toLowerCase();
+
+    // 1. Filter Famous Entities (Actors, Directors with popularity >= 7.5)
+    const famousPeople = raw
+        .filter((i: any) => i.media_type === 'person' && i.profile_path && (i.popularity || 0) >= 7.5 && i.known_for?.length > 0)
+        .slice(0, 5)
+        .map((p: any) => ({
+            id: p.id,
+            name: p.name,
+            profilePath: p.profile_path,
+            knownFor: p.known_for_department || 'Acting',
+            popularity: p.popularity
         }));
+
+    // 2. Filter Streamable Mainstream Media
+    const streamable = raw.filter((item: any) => {
+        if (!item.poster_path) return false;
+        if (item.media_type !== 'movie' && item.media_type !== 'tv') return false;
+        if (item.adult) return false;
+
+        const title = (item.title || item.name || '').toLowerCase();
+        if (title.includes('porn') || title.includes('erotic') || title.includes('xxx') || title.includes('hentai') || title.includes('sex tape')) return false;
+
+        const releaseDate = item.release_date || item.first_air_date || '';
+        const year = parseInt(releaseDate.split('-')[0], 10) || 0;
+        const voteCount = item.vote_count || 0;
+        const popularity = item.popularity || 0;
+
+        // Eliminate 0-vote obscure junk (< 5 votes requires active popularity)
+        if (voteCount === 0 && popularity < 3.0) return false;
+        if (voteCount < 5 && popularity < 2.0) return false;
+
+        // For older pre-1980 titles, require verified classic vote count
+        if (year > 0 && year < 1980 && voteCount < 80) return false;
+
+        return true;
+    });
+
+    // 3. Weighted Relevance Scoring Formula
+    function scoreItem(item: any): number {
+        const title = (item.title || item.name || '').toLowerCase();
+        let score = 0;
+
+        const votes = item.vote_count || 0;
+        if (votes >= 1000) score += 600;
+        else if (votes >= 100) score += 250;
+        else if (votes >= 10) score += 80;
+        else if (votes < 5) score -= 300;
+
+        score += (item.popularity || 0) * 5;
+
+        if (title === cleanQ) score += 400;
+        else if (title.startsWith(cleanQ) || title.startsWith(`the ${cleanQ}`)) score += 200;
+        else if (title.includes(cleanQ)) score += 50;
+
+        return score;
+    }
+
+    streamable.sort((a: any, b: any) => scoreItem(b) - scoreItem(a));
+
+    const finalMatches = streamable.filter((m: any) => scoreItem(m) > -150).map((m: any) => ({
+        id: m.id,
+        title: m.title || m.name,
+        overview: m.overview,
+        posterPath: m.poster_path,
+        backdropPath: m.backdrop_path,
+        mediaType: m.media_type,
+        releaseDate: m.release_date || m.first_air_date,
+        year: (m.release_date || m.first_air_date || "").split('-')[0],
+        voteAverage: m.vote_average,
+        voteCount: m.vote_count,
+        popularity: m.popularity,
+        genreIds: m.genre_ids
+    }));
+
+    return { people: famousPeople, matches: finalMatches };
 }
 
 async function searchExa(query: string, env: Env): Promise<string[]> {
@@ -425,53 +608,53 @@ async function searchTMDBFirstMatch(env: any, query: string) {
 }
 
 async function searchTMDBPerson(env: any, query: string) {
-    const searchUrl = `https://api.themoviedb.org/3/search/person?api_key=${env.TMDB_API_KEY}&query=${encodeURIComponent(query)}&include_adult=false&language=en-US`;
+    const tmdbKey = env.TMDB_API_KEY || 'b9a19e9c2768f2348d21366541f10447';
+    const searchUrl = `https://api.themoviedb.org/3/search/person?api_key=${tmdbKey}&query=${encodeURIComponent(query)}&include_adult=false&language=en-US`;
     try {
         const searchRes = await fetch(searchUrl);
         const searchData = await searchRes.json() as any;
         const basicPerson = searchData.results?.[0];
 
-        if (!basicPerson || basicPerson.popularity < 5) return { status: 'error' };
+        if (!basicPerson) return { status: 'error' };
 
-        // 2. Fetch Full Details (Bio, Known For)
-        const detailsUrl = `https://api.themoviedb.org/3/person/${basicPerson.id}?api_key=${env.TMDB_API_KEY}&language=en-US`;
-        const detailsRes = await fetch(detailsUrl);
-        const detailsData = await detailsRes.json() as any;
+        const personId = basicPerson.id;
+        const [detailsRes, creditsRes] = await Promise.all([
+            fetch(`https://api.themoviedb.org/3/person/${personId}?api_key=${tmdbKey}&language=en-US`).catch(() => null),
+            fetch(`https://api.themoviedb.org/3/person/${personId}/combined_credits?api_key=${tmdbKey}&language=en-US`).catch(() => null)
+        ]);
 
-        // 3. Fetch Combined Credits
-        const creditsUrl = `https://api.themoviedb.org/3/person/${basicPerson.id}/combined_credits?api_key=${env.TMDB_API_KEY}&language=en-US`;
-        const creditsRes = await fetch(creditsUrl);
-        const creditsData = await creditsRes.json() as any;
+        const detailsData = (detailsRes && detailsRes.ok) ? await detailsRes.json() as any : {};
+        const creditsData = (creditsRes && creditsRes.ok) ? await creditsRes.json() as any : {};
 
-        const works = (creditsData.cast || [])
-            .filter((i: any) => i.poster_path && i.vote_count > 10)
-            .sort((a: any, b: any) => {
-                const dateA = a.release_date || a.first_air_date || '0000-00-00';
-                const dateB = b.release_date || b.first_air_date || '0000-00-00';
-                return dateB.localeCompare(dateA); // Newest First
-            })
-            .slice(0, 10)
+        const castWorks = (creditsData.cast || []).filter((i: any) => i.poster_path);
+        const crewWorks = (creditsData.crew || []).filter((i: any) => i.poster_path && (i.job === 'Director' || i.department === 'Directing' || i.department === 'Writing' || i.job === 'Producer'));
+        const combined = [...castWorks, ...crewWorks];
+        const unique = Array.from(new Map(combined.map((m: any) => [m.id, m])).values());
+        unique.sort((a: any, b: any) => (b.vote_count || 0) - (a.vote_count || 0));
+
+        const works = unique
+            .slice(0, 30)
             .map((m: any) => ({
                 id: m.id,
                 title: m.title || m.name,
                 posterPath: m.poster_path,
                 backdropPath: m.backdrop_path,
-                mediaType: m.media_type,
+                mediaType: m.media_type || (m.first_air_date ? 'tv' : 'movie'),
                 year: (m.release_date || m.first_air_date || "").split('-')[0],
-                voteAverage: m.vote_average
+                voteAverage: m.vote_average,
+                job: m.job || (castWorks.some((c: any) => c.id === m.id) ? 'Cast' : 'Crew')
             }));
 
         const personEntity = {
             id: basicPerson.id,
             name: basicPerson.name,
             profilePath: basicPerson.profile_path,
-            knownFor: detailsData.known_for_department,
-            biography: detailsData.biography || `Known for their work in ${detailsData.known_for_department}.`,
+            knownFor: detailsData.known_for_department || basicPerson.known_for_department || 'Film',
+            biography: detailsData.biography || '',
             popularity: basicPerson.popularity
         };
 
         return { status: 'success', data: { person: personEntity, items: works } };
     } catch (e) { return { status: 'error' }; }
 }
-
 export default app;

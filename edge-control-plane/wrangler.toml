@@ -1,10 +1,10 @@
 name = "hprime-edge-control-plane"
 main = "src/index.ts"
 compatibility_date = "2026-08-01"
+account_id = "02224d78ab7391c3a0d4414e65ff1d79"
 
-# Free-tier KV Binding for Edge Config & Disposable Ranking Snapshots
 kv_namespaces = [
-  { binding = "ENGINE_CONFIG_KV", id = "91c77cd0c92c48c58f5d823a93f019bf" }
+  { binding = "ENGINE_CONFIG_KV", id = "c08e2f35f8e94f19ab9ec927a8b0f100" }
 ]
 
 [vars]

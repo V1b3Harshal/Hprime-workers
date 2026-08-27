@@ -1,4 +1,4 @@
-import { ExecutionContext, Fetcher, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
+import type { ExecutionContext, Fetcher, KVNamespace, ScheduledEvent } from '@cloudflare/workers-types';
 
 export interface Env {
     CACHE: KVNamespace;
@@ -82,7 +82,7 @@ async function buildFullCatalog(region: string, env: Env) {
                 body: JSON.stringify({ config, tmdbKey: getTmdbKey(env) })
             });
 
-            return env.PROXY_WORKER.fetch(request).then(async (res: Response) => {
+            return (env.PROXY_WORKER.fetch(request as any) as any).then(async (res: any) => {
                 if (!res.ok) {
                     console.error(`Fan-Out failed for ${config.title}: ${res.statusText}`);
                     return null;
@@ -151,7 +151,8 @@ function getTmdbKey(env: Env): string {
     const keysStr = env.TMDB_API_KEYS || env.TMDB_API_KEY || '';
     if (!keysStr) throw new Error("Missing TMDB_API_KEYS");
     const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
-    return keys[Math.floor(Math.random() * keys.length)];
+    if (keys.length === 0) throw new Error("No valid keys found in TMDB_API_KEYS");
+    return keys[Math.floor(Math.random() * keys.length)] || '';
 }
 
 async function fetchConfigsFromSupabase(region: string, env: Env): Promise<CatalogRowConfig[]> {

@@ -83,10 +83,13 @@ app.use('*', async (c, next) => {
 
     const url = new URL(c.req.url);
     const isImageProxyRequest = url.pathname.startsWith('/image/');
-    const signature = c.req.header('X-HPrime-Internal-Signature');
-    const userEmail = c.req.header('X-User-Email');
-    const clientIP = c.req.header('CF-Connecting-IP') || 'unknown';
-    const adminKey = c.req.header('X-Admin-Key') || c.req.query('admin_key');
+    const signature = c.req.header('x-hprime-internal-signature') || 
+                      c.req.raw.headers.get('x-hprime-internal-signature') || 
+                      c.req.header('X-HPrime-Internal-Signature') ||
+                      c.req.raw.headers.get('X-HPrime-Internal-Signature');
+    const userEmail = c.req.header('x-user-email') || c.req.raw.headers.get('x-user-email');
+    const clientIP = c.req.header('CF-Connecting-IP') || c.req.header('x-forwarded-for') || 'unknown';
+    const adminKey = c.req.header('x-admin-key') || c.req.raw.headers.get('x-admin-key') || c.req.query('admin_key');
     const BYPASS_KEY = 'V1B3_ADMIN_BYPASS_TOKEN_2026';
     const isBypassed = adminKey === BYPASS_KEY || isImageProxyRequest;
     const INTERNAL_SIG = 'HPRIME_INTERNAL_EDGE_AUTH_2026_v9x7';
