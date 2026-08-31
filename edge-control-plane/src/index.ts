@@ -97,6 +97,39 @@ export default {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    // GET /api/v1/engine/recipes - Live rotating domain maps for mobile client
+    if (pathname === '/api/v1/engine/recipes' && request.method === 'GET') {
+      const now = Date.now();
+      const payload = {
+        version: '2026.2',
+        active_providers: ['hubcloud', 'netmirror', 'mapple'],
+        netmirror: {
+          portal: (await env.ENGINE_CONFIG_KV?.get('NETMIRROR_PORTAL')) || 'https://net77.cc',
+          cdn: (await env.ENGINE_CONFIG_KV?.get('NETMIRROR_CDN')) || 'https://net52.cc',
+        },
+        mapple: {
+          base: (await env.ENGINE_CONFIG_KV?.get('MAPPLE_BASE')) || 'https://mapple.rip',
+        },
+        hubdrive: {
+          search: (await env.ENGINE_CONFIG_KV?.get('HUBDRIVE_SEARCH')) || 'https://new3.moviesdrive.christmas',
+          gateway_host: (await env.ENGINE_CONFIG_KV?.get('HUBDRIVE_GATEWAY')) || 'hubcloud.cx',
+        },
+        timestamp: now,
+        expires_at: now + 3600000,
+      };
+
+      const hmacSecret = env.HMAC_PAYLOAD_SECRET || DEFAULT_HMAC_SECRET;
+      const signature = await signHmacSha256(JSON.stringify(payload), hmacSecret);
+
+      return new Response(JSON.stringify({ success: true, payload, signature }), {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+    }
 
     // 1. POST /api/v1/ephemeral-payload - Dynamic Remote Resolver Micro-Payloads
     if (pathname === '/api/v1/ephemeral-payload' && request.method === 'POST') {
